@@ -19,12 +19,14 @@ version number, provided this upstream check remains unchanged. Independently
 versioned Cordis retains its own range; development dependencies stay pinned.
 Actual API changes can still require a plugin fix.
 
-Cordis and Schemastery publish prerelease-only lines, and npm admits a
-prerelease only when the range names a comparator with the same
-`major.minor.patch` tuple. DSH `0.2.3-alpha.3` moved to Cordis `4.2.0-alpha.2`
-and Schemastery `3.20.0-alpha.2`, so the Cordis peer range and the Schemastery
-dependency range enumerate those lines explicitly. Without them a strict peer
-install fails before the plugin can load.
+Cordis publishes prerelease-only lines, and npm admits a prerelease only when
+the range names a comparator with the same `major.minor.patch` tuple. DSH
+`0.2.3-alpha.3` moved to Cordis `4.2.0-alpha.2`, so the Cordis peer range
+enumerates that line explicitly; without it a strict peer install fails before
+the plugin can load. Schemastery is a runtime dependency rather than a peer, so
+a host version outside its range nests a plugin-local copy instead of blocking
+the install. The build uses the oldest release that range accepts, which keeps
+the emitted declarations compatible with every accepted Schemastery version.
 
 ## Tested release matrix
 
