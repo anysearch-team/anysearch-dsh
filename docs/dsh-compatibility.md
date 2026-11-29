@@ -3,11 +3,11 @@
 This plugin allows new DSH versions by default through wildcard (`*`) DSH peer
 dependencies. The matrix below records tested releases, not an installation
 allowlist. Untested releases are allowed but are not verified compatible.
-These changes target plugin `0.1.8`. The npm release `0.1.7` still uses
-explicit DSH peer ranges and does not include this change.
+These changes target plugin `0.1.9`. The npm release `0.1.8` does not include
+the Cordis and Schemastery ranges that admit DSH `0.2.3-alpha.3`.
 
-As checked on 2026-10-08, the DSH npm `latest` and `next` tags point to
-`0.2.0-rc.2`; `alpha` points to `0.2.1-alpha.1`.
+As checked on 2026-11-29, the DSH npm `latest` and `next` tags point to
+`0.2.2-rc.5`; `alpha` points to `0.2.3-alpha.3`.
 Sources: [npm metadata](https://registry.npmjs.org/@deepseek-ai/dsh),
 [upstream releases](https://github.com/deepseek-ai/deepseek-harness/releases).
 
@@ -18,6 +18,13 @@ exemption. Future DSH releases do not require a manifest update solely for their
 version number, provided this upstream check remains unchanged. Independently
 versioned Cordis retains its own range; development dependencies stay pinned.
 Actual API changes can still require a plugin fix.
+
+Cordis and Schemastery publish prerelease-only lines, and npm admits a
+prerelease only when the range names a comparator with the same
+`major.minor.patch` tuple. DSH `0.2.3-alpha.3` moved to Cordis `4.2.0-alpha.2`
+and Schemastery `3.20.0-alpha.2`, so the Cordis peer range and the Schemastery
+dependency range enumerate those lines explicitly. Without them a strict peer
+install fails before the plugin can load.
 
 ## Tested release matrix
 
@@ -33,6 +40,7 @@ Actual API changes can still require a plugin fix.
 | 0.1.7 | alpha.1, alpha.2, rc.1, rc.2 |
 | 0.2.0 | rc.1, rc.2 |
 | 0.2.1 | alpha.1 |
+| 0.2.3 | alpha.3 |
 
 The two earlier releases, `0.0.1-rc.1` and `0.0.1-rc.2`, cannot currently be
 installed with their complete published peer dependency graphs. Their
@@ -58,13 +66,24 @@ prompt, tool registry, web service, and native web tools. It checks:
 - `anysearch_capabilities`, `anysearch_search`, and `anysearch_batch_search`.
 - Credential forwarding and absence of the credential from the assembled prompt.
 - Requests and responses through the AnySearch HTTP adapter.
+- Both tool-execution generations: the older single-call `ctx.tools.execute`
+  and the newer batch calls through a selected root registry. Newer releases
+  also attach the native web tools per Agent, so those tool bodies run against
+  a stub Agent while the AnySearch provider behind the seam is still exercised.
+
+When the host composes no native `web_fetch`, the plugin registers the host's
+own helper. Releases whose helper is Agent-scoped read `ctx.agents`, so the
+plugin starts that registration under a child context that injects the Agents
+service; older helpers run directly. The plugin never requires the Agents
+service itself, and its model-facing tools still load in compositions that do
+not mount one.
 
 HTTP responses use deterministic fixtures. This is a released-component
 integration check, not a live AnySearch API, desktop application, or model-driven
 Agent E2E test. The ordinary unit suite remains part of `pnpm run check` and uses
 DSH `0.2.1-alpha.1` as its development baseline. The matrix continues to check
 older releases. Native search registration adapts to the older and newer
-parameter signatures, including query limits and timeouts.
+parameter signatures, including query limits, summary caps, and timeouts.
 
 ## Run the checks
 
@@ -73,7 +92,7 @@ pnpm install --frozen-lockfile
 pnpm run test:compat
 
 # Select particular releases:
-pnpm run test:compat 0.1.0-rc.6 0.2.0-rc.2 0.2.1-alpha.1
+pnpm run test:compat 0.1.0-rc.6 0.2.0-rc.2 0.2.3-alpha.3
 
 # Check the current registry catalog, excluding the two documented unavailable releases:
 pnpm run test:compat --published
