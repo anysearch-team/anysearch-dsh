@@ -187,6 +187,10 @@ export function apply(ctx: Context, config: Config): void {
  */
 function registerFallbackFetch(ctx: Context): void {
   const register = (context: Context): void => {
+    // The injected callback can settle after this composition registered its
+    // own web_fetch, and it re-runs when Agents changes; a second registration
+    // would be rejected as a conflicting tool, so recheck right before adding.
+    if (context.tools.get('web_fetch') !== undefined) return
     applyWebFetchTool(context, DEFAULT_WEB_TOOL_TIMEOUT_MS, DEFAULT_FETCH_MAX_OUTPUT_CHARS)
   }
   if (Array.isArray(TOOL_WEB_INJECT) && TOOL_WEB_INJECT.includes('agents')) {
