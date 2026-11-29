@@ -1,4 +1,4 @@
-minimumReleaseAgeExclude:
-  # Retained reviewed foundation versions still present in pnpm-lock.yaml.
-  - '@deepseek-ai/cosmokit@1.8.2'
-  - '@deepseek-ai/schemastery@3.18.1'
+# Every foundation version in pnpm-lock.yaml is old enough for the
+# minimumReleaseAge policy; add an exact `name@version` here only when a
+# reviewed release must be installed inside that window.
+minimumReleaseAgeExclude: []

@@ -8,6 +8,7 @@ import {
   applyWebFetchTool,
   DEFAULT_FETCH_MAX_OUTPUT_CHARS,
   DEFAULT_WEB_TOOL_TIMEOUT_MS,
+  inject as TOOL_WEB_INJECT,
 } from '@deepseek-ai/dsh-tool-web'
 import type {} from '@deepseek-ai/dsh-web'
 import z from '@deepseek-ai/schemastery'
@@ -165,7 +166,7 @@ export function apply(ctx: Context, config: Config): void {
   ctx.web.registerSearchProvider(new AnySearchProvider(client))
   ctx.web.registerFetchProvider(new AnySearchFetchProvider(client))
   if (ctx.tools.get('web_fetch') === undefined) {
-    applyWebFetchTool(ctx, DEFAULT_WEB_TOOL_TIMEOUT_MS, DEFAULT_FETCH_MAX_OUTPUT_CHARS)
+    registerFallbackFetch(ctx)
   }
   registerCapabilitiesTool(ctx, client)
   registerBatchSearchTool(ctx, client, resolved.maxRenderedContentChars)
@@ -174,4 +175,27 @@ export function apply(ctx: Context, config: Config): void {
     client,
     resolved.maxRenderedContentChars,
   )
+}
+
+/**
+ * Register the host's `web_fetch` when this composition provides none.
+ *
+ * Newer `@deepseek-ai/dsh-tool-web` releases attach the tool per Agent and
+ * read `ctx.agents` while subscribing their readiness listeners, so their
+ * helper must run under a context that injects the Agents service. Older
+ * releases never touch it and are called directly.
+ */
+function registerFallbackFetch(ctx: Context): void {
+  const register = (context: Context): void => {
+    // The injected callback can settle after this composition registered its
+    // own web_fetch, and it re-runs when Agents changes; a second registration
+    // would be rejected as a conflicting tool, so recheck right before adding.
+    if (context.tools.get('web_fetch') !== undefined) return
+    applyWebFetchTool(context, DEFAULT_WEB_TOOL_TIMEOUT_MS, DEFAULT_FETCH_MAX_OUTPUT_CHARS)
+  }
+  if (Array.isArray(TOOL_WEB_INJECT) && TOOL_WEB_INJECT.includes('agents')) {
+    ctx.inject(['agents'], register)
+  } else {
+    register(ctx)
+  }
 }
