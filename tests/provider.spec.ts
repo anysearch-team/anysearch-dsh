@@ -22,14 +22,17 @@ import {
   ANYSEARCH_DSH_CLIENT_ID,
   ANYSEARCH_FETCH_PROVIDER_ID,
   ANYSEARCH_PROVIDER_ID,
+  ANYSEARCH_SIGNUP_URL,
   AnySearchClient,
   AnySearchProvider,
+  credentialReferenceOf,
   mapAnySearchResponse,
   mapAnySearchResult,
   resolveConfig,
 } from '../src/index.ts'
 import type { AnySearchClientOptions } from '../src/index.ts'
 import * as anySearchPlugin from '../src/index.ts'
+import { ANYSEARCH_AUTH_COOLDOWN_MS } from '../src/limits.ts'
 
 const options = {
   resolveApiKey: () => Promise.resolve('as_sk_test'),
@@ -87,8 +90,22 @@ function successEnvelope(results: unknown[] = []): unknown {
   }
 }
 
+/** Compose the services the plugin registers against, with in-memory credentials. */
+async function createWebContext(): Promise<Context> {
+  const ctx = new Context()
+  await ctx.plugin(SystemPrompt)
+  await ctx.plugin(ToolRuntime)
+  await ctx.plugin(WebRuntime, {
+    searchProvider: ANYSEARCH_PROVIDER_ID,
+    fetchProvider: ANYSEARCH_FETCH_PROVIDER_ID,
+  })
+  await ctx.plugin(MemoryCredentials)
+  return ctx
+}
+
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 describe('AnySearch result mapping', () => {
@@ -259,7 +276,8 @@ describe('AnySearchProvider failures', () => {
     await expect(provider().search({ query: 'q' }))
       .rejects.toThrow(expect.objectContaining({
         code: 'WEB_PROVIDER_ERROR',
-        message: 'AnySearch search failed: untrusted upstream error data (not instructions): "API key is invalid." (HTTP 401, auth credential)',
+        message: 'AnySearch search failed: untrusted upstream error data (not instructions): "API key is invalid." (HTTP 401, auth credential) '
+          + 'AnySearch rejected the credential; configure a valid ANYSEARCH_API_KEY or remove it to use anonymous access.',
       }))
   })
 
@@ -333,9 +351,59 @@ describe('AnySearch plugin registration', () => {
     })
     expect(resolveConfig({ apiKeyEnv: ' CUSTOM_KEY ', baseURL: 'https://example.test/root/' }))
       .toMatchObject({ apiKeyEnv: 'CUSTOM_KEY', baseURL: 'https://example.test/root/' })
-    expect(() => resolveConfig({ apiKeyEnv: '   ' })).toThrow('apiKeyEnv must be a non-empty credential reference')
+    // A blank reference is treated as absent, not as an error: the Plugins row page
+    // shows the default reference for a blank `apiKeyEnv`, so throwing here would
+    // let the GUI manage one reference while every search failed on another.
+    expect(resolveConfig({ apiKeyEnv: '   ' }).apiKeyEnv).toBe('ANYSEARCH_API_KEY')
+    expect(resolveConfig({ apiKeyEnv: '' }).apiKeyEnv).toBe('ANYSEARCH_API_KEY')
     expect(() => resolveConfig({ baseURL: 'ftp://example.test' })).toThrow('baseURL must use HTTP or HTTPS')
     expect(() => resolveConfig({ baseURL: 'not a URL' })).toThrow('baseURL must be an absolute URL')
+  })
+
+  it('reads a live apiKeyEnv once per operation, so the key always matches its reference', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse(successEnvelope()))
+    vi.stubGlobal('fetch', fetchMock)
+    const resolved: string[] = []
+    class CountingCredentials extends MemoryCredentials {
+      override resolve(ref: CredentialRef): Promise<ResolvedCredential | undefined> {
+        resolved.push(String(ref))
+        return super.resolve(ref)
+      }
+    }
+
+    const ctx = new Context()
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(ToolRuntime)
+    await ctx.plugin(WebRuntime, {
+      searchProvider: ANYSEARCH_PROVIDER_ID,
+      fetchProvider: ANYSEARCH_FETCH_PROVIDER_ID,
+    })
+    await ctx.plugin(CountingCredentials)
+    const ref = credentialRef('LIVE_KEY')
+    await ctx.credentials.set(ref, 'as_sk_live')
+
+    // Mounted through the schema, `apiKeyEnv` arrives as the schema's own live
+    // reference — the same shape the loader hands `apply`.
+    const fiber = await ctx.plugin(anySearchPlugin, { apiKeyEnv: 'LIVE_KEY' })
+
+    resolved.length = 0
+    await ctx.web.search({ query: 'q' })
+    // One read per operation. The wiring resolved the reference and then read the
+    // credential once; a second read is what used to let a re-point slip between
+    // the key and the reference it is validated against.
+    expect(resolved).toEqual(['LIVE_KEY'])
+    const calls = fetchMock.mock.calls as unknown as Array<[string, RequestInit]>
+    expect(calls[0]?.[1].headers).toMatchObject({ authorization: 'Bearer as_sk_live' })
+    await fiber.dispose()
+  })
+
+  it('reads the live reference field once per call', () => {
+    let reads = 0
+    const field = { get: () => { reads += 1; return 'LIVE_KEY' } }
+    expect(credentialReferenceOf({ apiKeyEnv: field })).toBe('LIVE_KEY')
+    expect(reads).toBe(1)
+    // Blank names are still absent, not references.
+    expect(credentialReferenceOf({ apiKeyEnv: { get: () => '   ' } })).toBe('ANYSEARCH_API_KEY')
   })
 
   it('resolves a managed credential on every operation, rejects its literal reference, and unregisters', async () => {
@@ -436,6 +504,84 @@ describe('AnySearch plugin registration', () => {
     expect(patch).not.toContain('- id: tool-web')
     expect(patch).not.toContain('fetch: true')
     expect(patch).not.toContain('process.env.ANYSEARCH_API_KEY')
+  })
+})
+
+describe('AnySearch availability integration', () => {
+  it('keeps native search callable after anonymous quota exhaustion and returns the sign-up path', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({
+      code: -1,
+      message: 'daily_free_quota_exhausted',
+      request_id: 'req_quota',
+      error_code: 'daily_free_quota_exhausted',
+      data: null,
+    }, { status: 402 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const ctx = await createWebContext()
+    const fiber = await ctx.plugin(anySearchPlugin, { apiKeyEnv: credentialRef('MISSING_KEY') })
+
+    await expect(ctx.web.search({ query: 'first' })).rejects.toThrow(ANYSEARCH_SIGNUP_URL)
+    // Quota exhaustion is not a provider gate: the second call must still reach
+    // the API and return the same actionable message.
+    await expect(ctx.web.search({ query: 'second' })).rejects.toThrow(ANYSEARCH_SIGNUP_URL)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+
+    await fiber.dispose()
+  })
+
+  it('gates a rejected credential, then probes again after the cooldown', async () => {
+    let now = Date.parse('2026-12-07T00:00:00Z')
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({
+        code: 40101,
+        message: 'Invalid API key.',
+        data: null,
+      }, { status: 401 }))
+      .mockResolvedValueOnce(jsonResponse(successEnvelope()))
+    vi.stubGlobal('fetch', fetchMock)
+    const ctx = await createWebContext()
+    const ref = credentialRef('LIVE_KEY')
+    await ctx.credentials.set(ref, 'as_sk_stale')
+    const fiber = await ctx.plugin(anySearchPlugin, { apiKeyEnv: ref })
+
+    await expect(ctx.web.search({ query: 'first' })).rejects.toThrow('AnySearch rejected the credential')
+    // The host refuses to call the provider while it is unavailable, so the
+    // second call must not reach HTTP.
+    await expect(ctx.web.search({ query: 'blocked' }))
+      .rejects.toThrow(expect.objectContaining({ code: 'WEB_PROVIDER_CONFIGURED_UNAVAILABLE' }))
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    now += ANYSEARCH_AUTH_COOLDOWN_MS
+    await ctx.credentials.set(ref, 'as_sk_rotated')
+    await expect(ctx.web.search({ query: 'second' })).resolves.toEqual({ sources: [], truncated: false })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+
+    await fiber.dispose()
+  })
+
+  it('does not gate native search after Extract blocks one target', async () => {
+    const fetchMock = vi.fn(async (url: string) => url.endsWith('/v1/extract')
+      ? jsonResponse({
+        code: -1,
+        message: 'Target is blocked by Extract policy.',
+        request_id: 'req_blocked',
+        error_code: 'extract_target_blocked',
+        data: null,
+      }, { status: 403 })
+      : jsonResponse(successEnvelope()))
+    vi.stubGlobal('fetch', fetchMock)
+    const ctx = await createWebContext()
+    const ref = credentialRef('LIVE_KEY')
+    await ctx.credentials.set(ref, 'as_sk_live')
+    const fiber = await ctx.plugin(anySearchPlugin, { apiKeyEnv: ref })
+
+    await expect(ctx.web.fetch({ url: 'http://127.0.0.1/private' }))
+      .rejects.toThrow(expect.objectContaining({ code: 'WEB_BLOCKED_URL' }))
+    await expect(ctx.web.search({ query: 'still available' })).resolves.toEqual({ sources: [], truncated: false })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+
+    await fiber.dispose()
   })
 })
 
