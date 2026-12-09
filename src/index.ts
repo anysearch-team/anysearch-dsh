@@ -146,15 +146,26 @@ export interface ResolvedConfig {
   maxRenderedContentChars: number
 }
 
+/**
+ * Mark a schema field volatile when running against schemastery >= 3.18.5
+ * (which introduced `.volatile()`). Older DSH hosts such as `0.1.5-rc.3` pin
+ * `schemastery@3.18.2` where `.volatile()` does not exist; falling back to
+ * the plain schema preserves both typecheck and runtime compatibility.
+ */
+function markVolatile<S extends object>(schema: S): S {
+  const candidate = schema as S & { volatile?: () => S }
+  return typeof candidate.volatile === 'function' ? candidate.volatile() : schema
+}
+
 // The schema binding is explicit, not inferred: `z<Input, Output>` — schemastery's
 // first parameter is what the schema accepts, the second what it emits
 // (`Schema<S, T, Mode>`, whose call signature is `(data?: S) => SchemaOutput<T, Mode>`).
 // So this pins the schema to accepting what a configuration layer states and
 // emitting what `apply` receives.
 export const Config: z<Config, RunningConfig> = z.object({
-  apiKeyEnv: z.string().role('credential-ref').default(DEFAULT_API_KEY_ENV).volatile(),
-  baseURL: z.string().default(ANYSEARCH_DEFAULT_BASE_URL).volatile(),
-  maxRenderedContentChars: z.number().step(1).min(1).default(DEFAULT_MAX_RENDERED_CONTENT_CHARS).volatile(),
+  apiKeyEnv: markVolatile(z.string().role('credential-ref').default(DEFAULT_API_KEY_ENV)),
+  baseURL: markVolatile(z.string().default(ANYSEARCH_DEFAULT_BASE_URL)),
+  maxRenderedContentChars: markVolatile(z.number().step(1).min(1).default(DEFAULT_MAX_RENDERED_CONTENT_CHARS)),
 })
 
 /**
