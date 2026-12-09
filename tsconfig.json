@@ -17,5 +17,6 @@
     "target": "ES2023",
     "verbatimModuleSyntax": true
   },
-  "include": ["src/**/*.ts"]
+  "include": ["src/**/*.ts"],
+  "exclude": ["src/client/**"]
 }

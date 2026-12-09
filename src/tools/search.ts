@@ -149,8 +149,11 @@ export function formatAdvancedSearchOutput(
 export function registerAdvancedSearchTool(
   ctx: Context,
   client: AnySearchClient,
-  maxRenderedContentChars: number,
+  maxRenderedContentChars: number | (() => number),
 ): void {
+  const readBudget = typeof maxRenderedContentChars === 'function'
+    ? maxRenderedContentChars
+    : () => maxRenderedContentChars
   ctx.tools.register(defineTool({
     name: ANYSEARCH_SEARCH_TOOL_NAME,
     timeoutMs: ANYSEARCH_TOOL_TIMEOUT_MS,
@@ -175,7 +178,7 @@ export function registerAdvancedSearchTool(
       schema: searchOutputSchema,
       render: (args, value) => [{
         type: 'text',
-        text: formatAdvancedSearchOutput(value, args.includeContent ?? false, maxRenderedContentChars),
+        text: formatAdvancedSearchOutput(value, args.includeContent ?? false, readBudget()),
       }],
       presentationMeta: (_args, value) => searchMeta(value),
     },
@@ -189,7 +192,7 @@ export function registerAdvancedSearchTool(
         results,
         metadata: result.metadata,
         renderedContentTruncated: renderableContentCharacters(results, parsed.includeContent)
-          > maxRenderedContentChars,
+          > readBudget(),
       }
     },
     presentCall: presentSearchCall,

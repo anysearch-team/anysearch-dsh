@@ -3,7 +3,7 @@
 This plugin allows new DSH and Cordis versions by default through wildcard (`*`)
 peer dependencies. The matrix below records tested releases, not an installation
 allowlist. Untested releases are allowed but are not verified compatible.
-This source tree is plugin `0.2.1`, which adds the Client half: the API-key row
+This source tree is plugin `0.1.9`, which adds the Client half: the API-key row
 page and the native-provider card. The Client half needs the browser-side
 slots/services that arrive through DSH `0.1.7-alpha.1`: `ctx.configForms` and
 `plugins.detail.section` (with `plugins.row.config` from `0.1.6-alpha.2`).

@@ -29,15 +29,21 @@ export interface AnySearchClientOptions {
     resolveApiKey?: () => Promise<string | undefined>;
     /** Credential reference whose literal value must never be sent as an API key. */
     apiKeyReference?: string;
+    /** Optional live base URL reader; falls back to `baseURL` when omitted. */
+    resolveBaseURL?: () => string;
     /** API base URL; public paths are appended to its pathname. */
     baseURL: string;
 }
-/** Last upstream failure retained for diagnostics and UI status. */
+/** Failure class retained for diagnostics and UI status. */
+export type AnySearchFailureKind = 'http' | 'timeout' | 'network' | 'credential' | 'invalid_response';
+/** Last upstream or transport failure retained for diagnostics and UI status. */
 export interface AnySearchClientStatus {
     /** Operation that failed. */
     operation: AnySearchOperation;
-    /** Upstream HTTP status. */
-    httpStatus: number;
+    /** Failure category when the request failed without an HTTP status. */
+    kind?: AnySearchFailureKind;
+    /** Upstream HTTP status when a response arrived. */
+    httpStatus?: number;
     /** Stable AnySearch business error code, when supplied. */
     errorCode?: string;
     /** Authentication mode used for the failed request. */
@@ -46,6 +52,31 @@ export interface AnySearchClientStatus {
     requestId?: string;
     /** Upstream retry delay, when supplied. */
     retryAfter?: string;
+    /** Bounded diagnostic message for non-HTTP failures (never contains secrets). */
+    message?: string;
+}
+/** Result of one user-triggered connection and credential probe (`GET /v1/domains`). */
+export interface AnySearchVerifyResult {
+    /** Whether the AnySearch endpoint accepted the request and returned valid catalog data. */
+    ok: boolean;
+    /** Authentication mode used for the probe. */
+    authentication: 'anonymous' | 'credential';
+    /** End-to-end probe latency in milliseconds. */
+    latencyMs: number;
+    /** Effective base URL probed (safe origin/path, never contains credentials). */
+    baseURL: string;
+    /** Number of top-level domains returned on success. */
+    domainCount?: number;
+    /** Upstream HTTP status when a response arrived on failure. */
+    httpStatus?: number;
+    /** Stable AnySearch business error code when supplied on failure. */
+    errorCode?: string;
+    /** AnySearch request id when supplied. */
+    requestId?: string;
+    /** Safe diagnostic summary on failure. */
+    message?: string;
+    /** Epoch milliseconds when the probe settled. */
+    checkedAt: number;
 }
 /** Safe HTTP and credential failure surfaced by the shared client. */
 export declare class AnySearchClientError extends Error {
@@ -77,30 +108,55 @@ export declare class AnySearchClientError extends Error {
 /** HTTP client shared by the native Provider and AnySearch-specific tools. */
 export declare class AnySearchClient {
     private readonly options;
+    /**
+     * Monotonic generation incremented whenever credentials change or are
+     * invalidated. Prevents an in-flight failure from an older credential from
+     * writing a cooldown or stale failure over a newer credential.
+     */
+    private credentialEpoch;
+    /** Last credential identity (`''` for anonymous access) observed in-flight. */
+    private lastCredential;
     /** Credential identity (`''` for anonymous access) behind the recorded failure. */
     private failedCredential;
     /** Epoch milliseconds after which the next request probes a rejected credential again. */
     private unavailableUntil;
     /** Why the client is in a credential cooldown, if it is. */
     private unavailableReason;
-    /** Last upstream failure retained for diagnostics; cleared by the next success. */
+    /** Last upstream or transport failure retained for diagnostics; cleared by the next success. */
     private lastFailureValue;
     constructor(options: AnySearchClientOptions);
+    /** Current effective API base URL. */
+    baseURL(): string;
+    /**
+     * Clear any active credential cooldown and recorded failure immediately when
+     * the underlying credential store updates (e.g. `credentials/reference-updated`),
+     * and advance the epoch so late in-flight failures from the previous key cannot
+     * re-poison the new credential.
+     */
+    invalidateCredential(): void;
     /**
      * Whether this provider can currently serve requests.
      *
      * A well-formed base URL is required. A rejected credential (HTTP 401/403)
      * starts a short cooldown so the same broken key is not retried on every
-     * call; the client then probes again. Quota exhaustion (402) is deliberately
-     * not a cooldown: the provider stays callable so every call returns the
-     * actionable registration message, and a newly configured key is observed
-     * immediately.
+     * call; updating the credential clears the cooldown immediately, and the
+     * client otherwise probes again once the window elapses. Quota exhaustion
+     * (402) is deliberately not a cooldown: the provider stays callable so every
+     * call returns the actionable registration message, and a newly configured
+     * key is observed immediately.
      */
     available(): boolean;
     /** Why the client is in a credential cooldown, if it is. */
     unavailable(): string | undefined;
-    /** Last upstream failure retained for diagnostics; cleared by the next success. */
+    /** Epoch milliseconds when the active credential cooldown expires, if currently cooling down. */
+    unavailableUntilEpoch(): number | undefined;
+    /** Last upstream or transport failure retained for diagnostics; cleared by the next success. */
     lastFailure(): AnySearchClientStatus | undefined;
+    /**
+     * Execute one explicit, user-triggered connectivity and authentication probe
+     * against `GET /v1/domains`. Lightweight and does not burn search quota.
+     */
+    verify(signal?: AbortSignal): Promise<AnySearchVerifyResult>;
     /** Execute one search and validate its complete response. */
     search(request: AnySearchSearchRequest, signal?: AbortSignal): Promise<AnySearchSearchResponse>;
     /** Extract and validate the cleaned content of one public HTTP(S) URL. */
@@ -120,7 +176,7 @@ export declare class AnySearchClient {
     private readCredential;
     /** Drop a recorded failure; called once a request succeeds. */
     private clearFailure;
-    /** Remember the credential being used, dropping a failure recorded for another one. */
+    /** Remember the credential being used, advancing the epoch when it changes. */
     private noteCredential;
     /** Record the failure and start a credential cooldown when it proves the key cannot work. */
     private recordFailure;

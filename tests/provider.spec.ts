@@ -583,6 +583,63 @@ describe('AnySearch availability integration', () => {
 
     await fiber.dispose()
   })
+
+  it('clears a 401 cooldown immediately (0s wait) when credentials/reference-updated fires', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({
+        code: 40101,
+        message: 'Invalid API key.',
+        data: null,
+      }, { status: 401 }))
+      .mockResolvedValueOnce(jsonResponse(successEnvelope()))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const ctx = await createWebContext()
+    const ref = credentialRef('LIVE_KEY')
+    await ctx.credentials.set(ref, 'as_sk_broken')
+    const fiber = await ctx.plugin(anySearchPlugin, { apiKeyEnv: ref })
+
+    await expect(ctx.web.search({ query: 'first' })).rejects.toThrow('AnySearch rejected the credential')
+    await expect(ctx.web.search({ query: 'gated' }))
+      .rejects.toThrow(expect.objectContaining({ code: 'WEB_PROVIDER_CONFIGURED_UNAVAILABLE' }))
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // Simulate Host CredentialProvider broadcasting `credentials/reference-updated` on save.
+    await ctx.credentials.set(ref, 'as_sk_fixed')
+    ;(ctx as unknown as { emit: (event: string, arg: string) => void }).emit('credentials/reference-updated', String(ref))
+
+    // Immediately callable with ZERO timer advancement.
+    await expect(ctx.web.search({ query: 'recovered' })).resolves.toEqual({ sources: [], truncated: false })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    const secondHeaders = (fetchMock.mock.calls[1] as unknown as [string, RequestInit])[1].headers
+    expect(secondHeaders).toMatchObject({ authorization: 'Bearer as_sk_fixed' })
+
+    await fiber.dispose()
+  })
+
+  it('applies live volatile baseURL updates without restarting the plugin', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse(successEnvelope()))
+    vi.stubGlobal('fetch', fetchMock)
+    const ctx = await createWebContext()
+
+    const fiber = await ctx.plugin(anySearchPlugin, { baseURL: 'https://first.anysearch.test' })
+    await ctx.web.search({ query: 'one' })
+
+    // Mutate Cordis's live volatile field in-place (the same mechanism DSH settings uses
+    // to apply volatile changes without restarting the plugin fiber).
+    const writeVolatile = Symbol.for('cosmokit.volatile.write')
+    const liveBase = (fiber.config as { baseURL: Record<symbol, (next: string) => void> }).baseURL
+    liveBase[writeVolatile]?.('https://second.anysearch.test')
+    await ctx.web.search({ query: 'two' })
+
+    const urls = (fetchMock.mock.calls as unknown as Array<[string]>).map(([url]) => url)
+    expect(urls).toEqual([
+      'https://first.anysearch.test/v1/search',
+      'https://second.anysearch.test/v1/search',
+    ])
+
+    await fiber.dispose()
+  })
 })
 
 async function listen(server: Server): Promise<string> {

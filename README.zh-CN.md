@@ -62,7 +62,7 @@ npx -y @deepseek-ai/dsh web
 ANYSEARCH_API_KEY: "as_sk_your_key"
 ```
 
-插件会在每次操作时解析受管凭据，因此轮换凭据后，下一次请求即可使用新值，无需重启 DSH。`$DSH_HOME/.credentials.yaml` 中的值优先于启动环境里的 `ANYSEARCH_API_KEY`；只有文件中没有该引用时，环境变量才会生效。凭据被拒绝（HTTP 401/403）会进入短暂冷却——默认 30 秒，或按服务端 `retry-after` 最多 5 分钟——然后自动重新探测；额度耗尽（HTTP 402）不会暂停 Provider。
+插件会在每次操作时解析受管凭据，因此轮换凭据后，下一次请求即可使用新值，无需重启 DSH。`$DSH_HOME/.credentials.yaml` 中的值优先于启动环境里的 `ANYSEARCH_API_KEY`；只有文件中没有该引用时，环境变量才会生效。凭据被拒绝（HTTP 401/403）会进入短暂冷却——默认 30 秒，或按服务端 `retry-after` 最多 5 分钟——然后自动重新探测，但一旦更新受管凭据就会立刻清除冷却（0 秒恢复）；额度耗尽（HTTP 402）不会暂停 Provider。
 
 可以检查最终组合配置，输出中不会出现真实凭据值：
 

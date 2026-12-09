@@ -485,8 +485,8 @@ PASS package contents (32 files, 3 local README images checked)
    `NON_CREDENTIAL_ERROR_CODES`，否则会误 gate 整个 Provider。
 
 5. **版本与协作**
-   本分支未升版本。PR #37 已占用 `0.1.9`，PR #34 目标 `0.2.1`；合并后
-   保持 `0.2.1`（尚未发布），并重建 `lib/`。
+   本分支未升版本。PR #34 原目标 `0.2.1`；联合分支 `pr34_quota_combo` 最终
+   以 `0.1.9`（在 npm 已发布 `0.1.8` 基础上 +1 patch）发布，并重建 `lib/`。
 
 ## 10. 附录：代码地图
 

@@ -1,6 +1,6 @@
 {
   "name": "@anysearch/anysearch-dsh",
-  "version": "0.2.1",
+  "version": "0.1.9",
   "description": "AnySearch web search and fetch providers plus advanced tools for DeepSeek Harness",
   "keywords": [
     "anysearch",
@@ -43,6 +43,7 @@
   },
   "files": [
     "lib/**/*.js",
+    "lib/**/*.js.map",
     "lib/**/*.d.ts",
     "cordis.patch.yml",
     "docs/**/*.md",
@@ -56,11 +57,11 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/build-client.mjs",
-    "check": "pnpm run check:dist && tsc -p tsconfig.test.json && vitest run && node scripts/check-package.mjs",
+    "check": "pnpm run check:dist && pnpm run typecheck && vitest run && node scripts/check-package.mjs",
     "check:package": "pnpm run check:dist && node scripts/check-package.mjs",
     "test": "vitest run",
     "test:e2e": "pnpm run check:dist && node scripts/live-e2e.mjs",
-    "typecheck": "tsc -p tsconfig.test.json",
+    "typecheck": "tsc -p tsconfig.test.json && tsc -p tsconfig.client.json",
     "test:compat": "pnpm run check:dist && node scripts/check-dsh-compat.mjs",
     "check:dist": "node scripts/check-dist.mjs"
   },
@@ -80,6 +81,7 @@
       "platform": "web",
       "inject": [
         "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings",
         "@deepseek-ai/dsh-client-ui-plugin-manager",
         "@deepseek-ai/dsh-api-remotes"
       ]
@@ -107,6 +109,8 @@
     "@deepseek-ai/dsh-typert-protocol": "0.2.1-alpha.1",
     "@deepseek-ai/dsh-web": "0.2.1-alpha.1",
     "@types/node": "^22.20.0",
+    "@types/react": "^18.3.32",
+    "esbuild": "^0.28.2",
     "typescript": "^6.0.3",
     "vitest": "^4.1.8"
   }

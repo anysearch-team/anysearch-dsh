@@ -83,16 +83,23 @@ export interface AnySearchClientOptions {
   resolveApiKey?: () => Promise<string | undefined>
   /** Credential reference whose literal value must never be sent as an API key. */
   apiKeyReference?: string
+  /** Optional live base URL reader; falls back to `baseURL` when omitted. */
+  resolveBaseURL?: () => string
   /** API base URL; public paths are appended to its pathname. */
   baseURL: string
 }
 
-/** Last upstream failure retained for diagnostics and UI status. */
+/** Failure class retained for diagnostics and UI status. */
+export type AnySearchFailureKind = 'http' | 'timeout' | 'network' | 'credential' | 'invalid_response'
+
+/** Last upstream or transport failure retained for diagnostics and UI status. */
 export interface AnySearchClientStatus {
   /** Operation that failed. */
   operation: AnySearchOperation
-  /** Upstream HTTP status. */
-  httpStatus: number
+  /** Failure category when the request failed without an HTTP status. */
+  kind?: AnySearchFailureKind
+  /** Upstream HTTP status when a response arrived. */
+  httpStatus?: number
   /** Stable AnySearch business error code, when supplied. */
   errorCode?: string
   /** Authentication mode used for the failed request. */
@@ -101,6 +108,32 @@ export interface AnySearchClientStatus {
   requestId?: string
   /** Upstream retry delay, when supplied. */
   retryAfter?: string
+  /** Bounded diagnostic message for non-HTTP failures (never contains secrets). */
+  message?: string
+}
+
+/** Result of one user-triggered connection and credential probe (`GET /v1/domains`). */
+export interface AnySearchVerifyResult {
+  /** Whether the AnySearch endpoint accepted the request and returned valid catalog data. */
+  ok: boolean
+  /** Authentication mode used for the probe. */
+  authentication: 'anonymous' | 'credential'
+  /** End-to-end probe latency in milliseconds. */
+  latencyMs: number
+  /** Effective base URL probed (safe origin/path, never contains credentials). */
+  baseURL: string
+  /** Number of top-level domains returned on success. */
+  domainCount?: number
+  /** Upstream HTTP status when a response arrived on failure. */
+  httpStatus?: number
+  /** Stable AnySearch business error code when supplied on failure. */
+  errorCode?: string
+  /** AnySearch request id when supplied. */
+  requestId?: string
+  /** Safe diagnostic summary on failure. */
+  message?: string
+  /** Epoch milliseconds when the probe settled. */
+  checkedAt: number
 }
 
 /** Safe HTTP and credential failure surfaced by the shared client. */
@@ -152,44 +185,164 @@ interface EnvelopeData {
 
 /** HTTP client shared by the native Provider and AnySearch-specific tools. */
 export class AnySearchClient {
+  /**
+   * Monotonic generation incremented whenever credentials change or are
+   * invalidated. Prevents an in-flight failure from an older credential from
+   * writing a cooldown or stale failure over a newer credential.
+   */
+  private credentialEpoch = 0
+  /** Last credential identity (`''` for anonymous access) observed in-flight. */
+  private lastCredential: string | undefined
   /** Credential identity (`''` for anonymous access) behind the recorded failure. */
   private failedCredential: string | undefined
   /** Epoch milliseconds after which the next request probes a rejected credential again. */
   private unavailableUntil: number | undefined
   /** Why the client is in a credential cooldown, if it is. */
   private unavailableReason: string | undefined
-  /** Last upstream failure retained for diagnostics; cleared by the next success. */
+  /** Last upstream or transport failure retained for diagnostics; cleared by the next success. */
   private lastFailureValue: AnySearchClientStatus | undefined
 
   constructor(private readonly options: AnySearchClientOptions) {}
+
+  /** Current effective API base URL. */
+  baseURL(): string {
+    return this.options.resolveBaseURL?.() ?? this.options.baseURL
+  }
+
+  /**
+   * Clear any active credential cooldown and recorded failure immediately when
+   * the underlying credential store updates (e.g. `credentials/reference-updated`),
+   * and advance the epoch so late in-flight failures from the previous key cannot
+   * re-poison the new credential.
+   */
+  invalidateCredential(): void {
+    this.credentialEpoch += 1
+    this.lastCredential = undefined
+    this.clearFailure()
+  }
 
   /**
    * Whether this provider can currently serve requests.
    *
    * A well-formed base URL is required. A rejected credential (HTTP 401/403)
    * starts a short cooldown so the same broken key is not retried on every
-   * call; the client then probes again. Quota exhaustion (402) is deliberately
-   * not a cooldown: the provider stays callable so every call returns the
-   * actionable registration message, and a newly configured key is observed
-   * immediately.
+   * call; updating the credential clears the cooldown immediately, and the
+   * client otherwise probes again once the window elapses. Quota exhaustion
+   * (402) is deliberately not a cooldown: the provider stays callable so every
+   * call returns the actionable registration message, and a newly configured
+   * key is observed immediately.
    */
   available(): boolean {
-    return endpoint(this.options.baseURL, '/v1/search') !== undefined
+    return endpoint(this.baseURL(), '/v1/search') !== undefined
       && (this.unavailableUntil === undefined || Date.now() >= this.unavailableUntil)
   }
 
   /** Why the client is in a credential cooldown, if it is. */
   unavailable(): string | undefined {
-    if (endpoint(this.options.baseURL, '/v1/search') === undefined) {
+    if (endpoint(this.baseURL(), '/v1/search') === undefined) {
       return 'AnySearch base URL is invalid'
     }
     if (this.unavailableUntil === undefined || Date.now() >= this.unavailableUntil) return undefined
     return this.unavailableReason
   }
 
-  /** Last upstream failure retained for diagnostics; cleared by the next success. */
+  /** Epoch milliseconds when the active credential cooldown expires, if currently cooling down. */
+  unavailableUntilEpoch(): number | undefined {
+    if (endpoint(this.baseURL(), '/v1/search') === undefined) return undefined
+    if (this.unavailableUntil === undefined || Date.now() >= this.unavailableUntil) return undefined
+    return this.unavailableUntil
+  }
+
+  /** Last upstream or transport failure retained for diagnostics; cleared by the next success. */
   lastFailure(): AnySearchClientStatus | undefined {
     return this.lastFailureValue
+  }
+
+  /**
+   * Execute one explicit, user-triggered connectivity and authentication probe
+   * against `GET /v1/domains`. Lightweight and does not burn search quota.
+   */
+  async verify(signal?: AbortSignal): Promise<AnySearchVerifyResult> {
+    const startedAt = Date.now()
+    const currentBaseURL = this.baseURL()
+    const url = endpoint(currentBaseURL, '/v1/domains')
+    if (url === undefined) {
+      return {
+        ok: false,
+        authentication: 'anonymous',
+        latencyMs: 0,
+        baseURL: currentBaseURL,
+        message: 'AnySearch base URL is invalid',
+        checkedAt: Date.now(),
+      }
+    }
+
+    let credential: string | undefined
+    try {
+      credential = await this.resolveApiKey('domains', signal)
+    } catch (error: unknown) {
+      const checkedAt = Date.now()
+      if (error instanceof AnySearchClientError && error.kind !== 'aborted') {
+        this.recordFailure('domains', error, undefined, this.credentialEpoch)
+      }
+      return {
+        ok: false,
+        authentication: 'credential',
+        latencyMs: Math.max(0, checkedAt - startedAt),
+        baseURL: currentBaseURL,
+        message: error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300),
+        checkedAt,
+      }
+    }
+
+    const authentication = credential === undefined ? 'anonymous' : 'credential'
+    const epoch = this.noteCredential(credential)
+    try {
+      const envelope = await this.send(url, 'domains', { method: 'GET' }, credential, signal)
+      const parsed = parseOperationData('domains', envelope, parseDomainsData)
+      if (epoch === this.credentialEpoch) {
+        const keepAnonymousQuota = authentication === 'anonymous'
+          && this.lastFailureValue?.httpStatus === 402
+          && this.lastFailureValue.authentication === 'anonymous'
+        if (!keepAnonymousQuota) {
+          this.clearFailure()
+        }
+      }
+      const checkedAt = Date.now()
+      return {
+        ok: true,
+        authentication,
+        latencyMs: Math.max(0, checkedAt - startedAt),
+        baseURL: currentBaseURL,
+        domainCount: parsed.domains.length,
+        ...parsed.requestId === undefined ? {} : { requestId: parsed.requestId },
+        checkedAt,
+      }
+    } catch (error: unknown) {
+      this.recordFailure('domains', error, credential, epoch)
+      const checkedAt = Date.now()
+      if (error instanceof AnySearchClientError) {
+        return {
+          ok: false,
+          authentication,
+          latencyMs: Math.max(0, checkedAt - startedAt),
+          baseURL: currentBaseURL,
+          ...error.httpStatus === undefined ? {} : { httpStatus: error.httpStatus },
+          ...error.errorCode === undefined ? {} : { errorCode: error.errorCode },
+          ...error.requestId === undefined ? {} : { requestId: error.requestId },
+          message: error.message.slice(0, 300),
+          checkedAt,
+        }
+      }
+      return {
+        ok: false,
+        authentication,
+        latencyMs: Math.max(0, checkedAt - startedAt),
+        baseURL: currentBaseURL,
+        message: (error instanceof Error ? error.message : String(error)).slice(0, 300),
+        checkedAt,
+      }
+    }
   }
 
   /** Execute one search and validate its complete response. */
@@ -243,22 +396,30 @@ export class AnySearchClient {
     init: { method: 'GET' | 'POST'; body?: string },
     signal?: AbortSignal,
   ): Promise<EnvelopeData> {
-    const url = endpoint(this.options.baseURL, path)
+    const url = endpoint(this.baseURL(), path)
     if (url === undefined) {
       throw new AnySearchClientError('AnySearch base URL is invalid', { operation })
     }
 
-    // Resolve the credential once and carry it through the request. Reading the
-    // shared client state at failure time would attribute a concurrent request's
-    // credential to this failure when a key rotates mid-flight.
-    const credential = await this.resolveApiKey(operation, signal)
-    this.noteCredential(credential)
+    // Resolve the credential once and carry both it and its epoch through the
+    // request. If a key rotates mid-flight, a late failure from an older epoch
+    // cannot poison the newer credential's cooldown or overwrite its state.
+    let credential: string | undefined
+    try {
+      credential = await this.resolveApiKey(operation, signal)
+    } catch (error: unknown) {
+      this.recordFailure(operation, error, undefined, this.credentialEpoch)
+      throw error
+    }
+    const epoch = this.noteCredential(credential)
     try {
       const envelope = await this.send(url, operation, init, credential, signal)
-      this.clearFailure()
+      if (epoch === this.credentialEpoch) {
+        this.clearFailure()
+      }
       return envelope
     } catch (error: unknown) {
-      this.recordFailure(operation, error, credential)
+      this.recordFailure(operation, error, credential, epoch)
       throw error
     }
   }
@@ -402,12 +563,18 @@ export class AnySearchClient {
     this.lastFailureValue = undefined
   }
 
-  /** Remember the credential being used, dropping a failure recorded for another one. */
-  private noteCredential(credential: string | undefined): void {
+  /** Remember the credential being used, advancing the epoch when it changes. */
+  private noteCredential(credential: string | undefined): number {
     const value = credential ?? ''
-    if (this.failedCredential !== undefined && this.failedCredential !== value) {
+    if (
+      (this.lastCredential !== undefined && this.lastCredential !== value)
+      || (this.failedCredential !== undefined && this.failedCredential !== value)
+    ) {
+      this.credentialEpoch += 1
       this.clearFailure()
     }
+    this.lastCredential = value
+    return this.credentialEpoch
   }
 
   /** Record the failure and start a credential cooldown when it proves the key cannot work. */
@@ -415,10 +582,25 @@ export class AnySearchClient {
     operation: AnySearchOperation,
     error: unknown,
     credential: string | undefined,
+    epoch: number,
   ): void {
     if (!(error instanceof AnySearchClientError)) return
+    if (error.kind === 'aborted') return
+    // A newer credential has already replaced the one this request used: ignore
+    // the stale outcome so an in-flight failure cannot poison the active key.
+    if (epoch !== this.credentialEpoch) return
+
     const status = error.httpStatus
-    if (status === undefined) return
+    if (status === undefined) {
+      const kind = classifyNonHttpFailure(error.message)
+      this.lastFailureValue = {
+        operation,
+        kind,
+        ...error.authentication === undefined ? {} : { authentication: error.authentication },
+        message: error.message.slice(0, 300),
+      }
+      return
+    }
     this.lastFailureValue = {
       operation,
       httpStatus: status,
@@ -809,6 +991,13 @@ function isAbortError(error: unknown): boolean {
 
 function isSignalAborted(signal?: AbortSignal): boolean {
   return signal?.aborted === true
+}
+
+function classifyNonHttpFailure(message: string): AnySearchFailureKind {
+  if (message.includes('timed out')) return 'timeout'
+  if (message.includes('credential')) return 'credential'
+  if (message.includes('invalid JSON') || message.includes('invalid response')) return 'invalid_response'
+  return 'network'
 }
 
 function errorMessage(error: unknown): string {

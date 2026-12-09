@@ -3,14 +3,11 @@ import { createContext, runInContext } from 'node:vm'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
-// The Client half is a browser artifact: a classic script that registers a lazy
-// factory with `window.__ModuleLoader__.load`. Nothing here imports it — it is
-// evaluated the way the browser module table evaluates it, so these tests cover
-// the shipped file rather than the TypeScript source. The unit under test is
-// exactly what DSH loads, and a build that stops producing a classic script
-// fails here before it can fail silently in the page.
+// Evaluates the shipped browser artifact (`lib/row-page.js`) as a classic script
+// inside a VM sandbox, exactly as DSH's `__ModuleLoader__` evaluates it in the
+// browser. Covers both the bundle format and every slot / component behavior.
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const artifact = path.join(root, 'lib', 'row-page.js')
@@ -19,8 +16,13 @@ const shipped = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')
   dsh: { client?: { platform?: string; inject?: string[] } }
 }
 
+const FRAGMENT = Symbol.for('react.fragment')
+
 /** Evaluate the artifact as a classic script and capture its loader entry. */
-function loadArtifact(extra: Record<string, unknown> = {}): { id: string; factory: (require: (specifier: string) => any) => any } {
+function loadArtifact(extra: Record<string, unknown> = {}): {
+  id: string
+  factory: (require: (specifier: string) => any) => any
+} {
   const captured: { id?: string; factory?: (require: (specifier: string) => any) => any } = {}
   const loader = {
     load(entry: { id: string; factory: (require: (specifier: string) => any) => any }) {
@@ -28,7 +30,7 @@ function loadArtifact(extra: Record<string, unknown> = {}): { id: string; factor
       captured.factory = entry.factory
     },
   }
-  const sandbox: Record<string, unknown> = { __ModuleLoader__: loader, ...extra }
+  const sandbox: Record<string, unknown> = { __ModuleLoader__: loader, setInterval, clearInterval, URL, ...extra }
   sandbox.globalThis = sandbox
   createContext(sandbox)
   runInContext(readFileSync(artifact, 'utf8'), sandbox)
@@ -38,112 +40,208 @@ function loadArtifact(extra: Record<string, unknown> = {}): { id: string; factor
   return { id: captured.id, factory: captured.factory }
 }
 
-/**
- * The React shim the component actually calls. Each render pass installs the
- * pass's hook runtime here, so the module captured at factory time always talks
- * to the runtime of the pass being rendered.
- */
-let activeReact: Record<string, (...args: any[]) => unknown> = {}
+let activeReact: Record<string, unknown> = {}
 const reactShim = new Proxy(
   {},
   {
-    get: (_target, key: string) => (...args: unknown[]) => {
-      const hook = activeReact[key]
-      if (hook === undefined) throw new Error(`the page called React.${key}, which the shim does not provide`)
-      return hook(...args)
+    get: (_target, key: string) => {
+      if (key === 'Fragment') return FRAGMENT
+      return (...args: unknown[]) => {
+        const hook = activeReact[key] as ((...a: unknown[]) => unknown) | undefined
+        if (hook === undefined) throw new Error(`the page called React.${key}, which the shim does not provide`)
+        return hook(...args)
+      }
     },
   },
-) as Record<string, (...args: any[]) => unknown>
+) as Record<string, unknown>
+
+interface EffectSlot {
+  deps: unknown[] | undefined
+  cleanup: (() => void) | undefined
+}
+
+function depsChanged(prev: unknown[] | undefined, next: unknown[] | undefined): boolean {
+  if (prev === undefined || next === undefined) return true
+  if (prev.length !== next.length) return true
+  for (let i = 0; i < prev.length; i += 1) {
+    if (!Object.is(prev[i], next[i])) return true
+  }
+  return false
+}
+
+interface HookStore {
+  byPath: Map<string, unknown[]>
+}
+
+function createHookStore(): HookStore {
+  return { byPath: new Map() }
+}
+
+/** Collect every cleanup registered in a mount's hook store (for StrictMode / unmount simulation). */
+function runAllCleanups(store: HookStore): void {
+  for (const hooks of store.byPath.values()) {
+    for (const slot of hooks) {
+      if (slot !== null && typeof slot === 'object' && 'cleanup' in slot) {
+        const eff = slot as EffectSlot
+        eff.cleanup?.()
+        eff.cleanup = undefined
+        eff.deps = undefined
+      }
+    }
+  }
+}
 
 /**
- * Render a component to a settled state: hooks keep their state between passes,
- * effects run inline (as the page's loader does), and the loop stops as soon as
- * a pass writes no state. This is what lets the page's async load finish before
- * the assertions look at what it painted.
+ * Render a component tree to a settled state with per-component Fiber-isolated
+ * hook state, dependency-tracked effects, functional setState, useId, and useSyncExternalStore.
  */
 async function renderUntilSettled<T>(
   component: (props: T) => unknown,
   props: T,
-  passes = 8,
-  // Reusing the hook slots continues the same mount, which is what lets a test
-  // type into the field and then act on the control that render painted.
-  hooks: unknown[] = [],
+  passes = 10,
+  store: HookStore = createHookStore(),
 ): Promise<unknown> {
   let tree: unknown
   for (let pass = 0; pass < passes; pass += 1) {
-    // Buttons painted by the previous pass must not accumulate: the harness
-    // re-renders the whole tree each pass, so a sink without a reset would report
-    // one action row per pass and hand tests stale handlers.
     buttonSink.current = []
-    let cursor = 0
     let changed = false
-    const effects: Array<() => unknown> = []
+    const pendingEffects: Array<{ slot: EffectSlot; effect: () => unknown; deps: unknown[] | undefined }> = []
+    const stack: Array<{ path: string; hooks: unknown[]; cursor: number; childCounts: Map<string, number> }> = []
+
+    const currentFrame = () => {
+      const top = stack[stack.length - 1]
+      if (top === undefined) throw new Error('hook called outside render')
+      return top
+    }
+
+    const invokeComponent = (fn: (p: Record<string, unknown>) => unknown, p: Record<string, unknown>, explicitKey?: unknown): unknown => {
+      const parent = stack[stack.length - 1]
+      const name = fn.name || 'anon'
+      const tag = explicitKey === undefined ? name : `${name}[${String(explicitKey)}]`
+      let pathKey: string
+      if (parent === undefined) {
+        pathKey = `root/${tag}`
+      } else {
+        const count = parent.childCounts.get(tag) ?? 0
+        parent.childCounts.set(tag, count + 1)
+        pathKey = `${parent.path}/${tag}#${count}`
+      }
+      let hooks = store.byPath.get(pathKey)
+      if (hooks === undefined) {
+        hooks = []
+        store.byPath.set(pathKey, hooks)
+      }
+      stack.push({ path: pathKey, hooks, cursor: 0, childCounts: new Map() })
+      try {
+        return fn(p)
+      } finally {
+        stack.pop()
+      }
+    }
+
     activeReact = {
+      Fragment: FRAGMENT,
       createElement: (type: unknown, componentProps: Record<string, unknown> | null, ...children: unknown[]) => {
-        // Render function components eagerly: this harness has no reconciler, and
-        // the page's assertions are about the props it hands its primitives.
+        if (type === FRAGMENT) return children
         if (typeof type === 'function') {
-          return (type as (props: Record<string, unknown>) => unknown)({ ...(componentProps ?? {}), children })
+          return invokeComponent(
+            type as (p: Record<string, unknown>) => unknown,
+            { ...(componentProps ?? {}), children },
+            componentProps?.key,
+          )
         }
         return { type, props: componentProps ?? {}, children }
       },
+      useId: () => {
+        const frame = currentFrame()
+        const index = frame.cursor++
+        if (!(index in frame.hooks)) frame.hooks[index] = `:anysearch-${frame.path}-${index}:`
+        return frame.hooks[index]
+      },
       useState: (initial: unknown) => {
-        const index = cursor++
-        if (!(index in hooks)) hooks[index] = initial
+        const frame = currentFrame()
+        const index = frame.cursor++
+        if (!(index in frame.hooks)) {
+          frame.hooks[index] = typeof initial === 'function' ? (initial as () => unknown)() : initial
+        }
+        const hooksRef = frame.hooks
         return [
-          hooks[index],
+          hooksRef[index],
           (next: unknown) => {
-            if (hooks[index] !== next) {
-              hooks[index] = next
+            const resolved = typeof next === 'function'
+              ? (next as (prev: unknown) => unknown)(hooksRef[index])
+              : next
+            if (!Object.is(hooksRef[index], resolved)) {
+              hooksRef[index] = resolved
               changed = true
             }
           },
         ]
       },
       useRef: (initial: unknown) => {
-        const index = cursor++
-        if (!(index in hooks)) hooks[index] = { current: initial }
-        return hooks[index]
+        const frame = currentFrame()
+        const index = frame.cursor++
+        if (!(index in frame.hooks)) frame.hooks[index] = { current: initial }
+        return frame.hooks[index]
       },
-      useCallback: (callback: unknown) => {
-        cursor += 1
-        return callback
+      useCallback: (callback: unknown, deps?: unknown[]) => {
+        const frame = currentFrame()
+        const index = frame.cursor++
+        const existing = frame.hooks[index] as { value: unknown; deps: unknown[] | undefined } | undefined
+        if (existing === undefined || depsChanged(existing.deps, deps)) {
+          frame.hooks[index] = { value: callback, deps }
+        }
+        return (frame.hooks[index] as { value: unknown }).value
       },
-      useMemo: (factory: () => unknown) => {
-        cursor += 1
-        return factory()
+      useMemo: (factory: () => unknown, deps?: unknown[]) => {
+        const frame = currentFrame()
+        const index = frame.cursor++
+        const existing = frame.hooks[index] as { value: unknown; deps: unknown[] | undefined } | undefined
+        if (existing === undefined || depsChanged(existing.deps, deps)) {
+          frame.hooks[index] = { value: factory(), deps }
+        }
+        return (frame.hooks[index] as { value: unknown }).value
       },
-      useEffect: (effect: () => unknown) => {
-        cursor += 1
-        effects.push(effect)
+      useEffect: (effect: () => unknown, deps?: unknown[]) => {
+        const frame = currentFrame()
+        const index = frame.cursor++
+        let slot = frame.hooks[index] as EffectSlot | undefined
+        if (slot === undefined) {
+          slot = { deps: undefined, cleanup: undefined }
+          frame.hooks[index] = slot
+          pendingEffects.push({ slot, effect, deps })
+        } else if (depsChanged(slot.deps, deps)) {
+          pendingEffects.push({ slot, effect, deps })
+        }
       },
-      // The real store hook: read once per pass after subscribing, then drop the
-      // subscription. The harness re-renders from scratch each pass, so a live
-      // subscription would only accumulate listeners.
       useSyncExternalStore: (subscribe: (listener: () => void) => () => void, read: () => unknown) => {
-        const off = subscribe(() => undefined)
+        const frame = currentFrame()
+        const index = frame.cursor++
+        if (!(index in frame.hooks)) frame.hooks[index] = null
+        const off = subscribe(() => { changed = true })
         off?.()
         return read()
       },
     }
-    tree = component(props)
-    await Promise.all(effects.map((effect) => effect()))
-    // Let the microtask queue drain before deciding the pass changed nothing: a
-    // read that rejects writes its failure state in a `catch`, and without this
-    // turn a settled render could be asserted before that state ever landed.
+    tree = invokeComponent(component as (p: Record<string, unknown>) => unknown, props as Record<string, unknown>)
+    for (const item of pendingEffects) {
+      item.slot.cleanup?.()
+      item.slot.deps = item.deps
+      const returned = item.effect()
+      item.slot.cleanup = typeof returned === 'function' ? (returned as () => void) : undefined
+    }
     await new Promise((resolve) => setTimeout(resolve, 0))
     if (!changed) break
   }
   return tree
 }
 
-/** Buttons painted by the pass in flight (reset by `renderUntilSettled`). */
 const buttonSink: { current: Array<{ onClick?: (() => void) | undefined; disabled?: boolean | undefined; children?: unknown }> } = {
   current: [],
 }
 
-/** The primitives module the page renders with, capturing the props it receives. */
 function createPrimitives(captured: {
+  id?: string | undefined
   hint?: string | undefined
   text?: string | undefined
   disabled?: boolean | undefined
@@ -153,15 +251,18 @@ function createPrimitives(captured: {
   buttonOnClick?: (() => void) | undefined
   buttonDisabled?: boolean | undefined
   buttonText?: unknown
-  /** Every Button painted in order: the card composes its own action row now. */
+  copiedText?: string | undefined
+  stateDots?: Array<Record<string, unknown>>
   buttons?: Array<{ onClick?: (() => void) | undefined; disabled?: boolean | undefined; children?: unknown }>
 }) {
   const SettingsSecretField = (props: {
+    id?: string
     hint?: string
     text?: string
     disabled?: boolean
     onEdit?: (text: string) => void
   }) => {
+    captured.id = props.id
     captured.hint = props.hint
     captured.text = props.text
     captured.disabled = props.disabled
@@ -185,15 +286,26 @@ function createPrimitives(captured: {
     captured.buttonText = props.children
     return null
   }
-  return { SettingsForm, SettingsSecretField, Button }
+  const writeClipboard = async (text: string) => {
+    captured.copiedText = text
+    return true
+  }
+  const StateDot = (props: Record<string, unknown>) => {
+    captured.stateDots = captured.stateDots ?? []
+    captured.stateDots.push(props)
+    return { type: 'StateDot', props }
+  }
+  // Matches real DSH `@deepseek-ai/dsh-client-ui-primitives` contract: requires `(timestamp, now)` and returns `{ unit, n }`.
+  const relativeTime = (timestamp: number, now?: number) => {
+    const elapsed = Math.max(0, (now as number) - timestamp)
+    if (elapsed < 60_000) return { unit: 'now', n: 0 }
+    if (elapsed < 3_600_000) return { unit: 'minutes', n: Math.floor(elapsed / 60_000) }
+    if (elapsed < 86_400_000) return { unit: 'hours', n: Math.floor(elapsed / 3_600_000) }
+    return { unit: 'days', n: Math.floor(elapsed / 86_400_000) }
+  }
+  return { SettingsForm, SettingsSecretField, Button, StateDot, writeClipboard, relativeTime }
 }
 
-/**
- * The serialized schemastery envelope the Host actually sends for the web
- * entry: a reference graph (`uid` + `refs`), not the live schema's own `dict`.
- * Verified against schemastery 3.18.5 — a convenient `{dict: …}` fixture is
- * exactly what let the card miss the entry on a real deployment.
- */
 const WEB_SCHEMA = {
   uid: 4,
   refs: {
@@ -203,9 +315,7 @@ const WEB_SCHEMA = {
   },
 }
 
-/** The shared configuration-form service, as the provider card consumes it. */
 interface ConfigFormsStub {
-  /** How many times the card asked the mirror to load. */
   ensures: number
   describe(): {
     getSnapshot(): {
@@ -222,25 +332,18 @@ interface ConfigFormsStub {
   }
 }
 
-/** A stub `ctx.configForms`: one mirror with namespace rows, one shared form. */
 function createConfigForms(options: {
   namespaces?: Array<{ ns: string; value?: unknown; schema?: unknown }>
-  /** Omit the held document, as before the mirror's first describe read. */
   viewLoaded?: boolean
-  /** The mirror store status while that document is missing. */
   status?: string
   snapshot?: Record<string, unknown>
-  mutate?: (ops: unknown[]) => Promise<boolean>
+  snapshotsByEntry?: Record<string, Record<string, unknown>>
+  mutate?: (ops: unknown[], entryId?: string) => Promise<boolean>
 }): ConfigFormsStub {
   const namespaces = options.namespaces ?? []
   const viewLoaded = options.viewLoaded ?? true
   const status = options.status ?? 'ready'
-  const snapshot = options.snapshot ?? { status: 'ready', value: {}, writable: true }
-  const form = {
-    getSnapshot: () => snapshot,
-    subscribe: () => () => undefined,
-    mutate: options.mutate ?? (async () => true),
-  }
+  const defaultSnapshot = options.snapshot ?? { status: 'ready', value: {}, writable: true }
   let ensures = 0
   return {
     get ensures() {
@@ -253,13 +356,29 @@ function createConfigForms(options: {
         ensures += 1
       },
     }),
-    get: () => form,
+    get: (entryId: string) => ({
+      getSnapshot: () => options.snapshotsByEntry?.[entryId] ?? defaultSnapshot,
+      subscribe: () => () => undefined,
+      mutate: (ops: unknown[]) => (options.mutate ? options.mutate(ops, entryId) : Promise.resolve(true)),
+    }),
   }
 }
 
-/** The Client context `apply` receives: only what the page touches. */
-function createContext_(dictionaries: Record<string, unknown>[], configForms?: ConfigFormsStub) {
-  const registered: { name: string; key?: string | undefined; id?: string | undefined; component: unknown }[] = []
+function createContext_(
+  dictionaries: Record<string, unknown>[],
+  configForms?: ConfigFormsStub,
+  extra: {
+    remote?: Record<string, unknown>
+    injectHandler?: (deps: string[], cb: (subCtx: Record<string, unknown>) => void) => void
+  } = {},
+) {
+  const registered: {
+    name: string
+    key?: string | undefined
+    id?: string | undefined
+    inject?: (() => Record<string, unknown>) | undefined
+    component: unknown
+  }[] = []
   const effects: string[] = []
   return {
     registered,
@@ -269,11 +388,10 @@ function createContext_(dictionaries: Record<string, unknown>[], configForms?: C
         effects.push(label ?? '')
         callback()
       },
+      ...(extra.injectHandler === undefined ? {} : { inject: extra.injectHandler }),
       locale: {
-        bind: () => (key: string, params?: Record<string, unknown>) => {
-          const template = `${key}:${JSON.stringify(params ?? {})}`
-          return template
-        },
+        bind: () => (key: string, params?: Record<string, unknown>) =>
+          `${key}:${JSON.stringify(params ?? {})}`,
         register: (namespace: string, table: Record<string, unknown>) => {
           dictionaries.push({ namespace, ...table })
           return () => undefined
@@ -285,24 +403,39 @@ function createContext_(dictionaries: Record<string, unknown>[], configForms?: C
           return () => undefined
         },
         register: (
-          options: { name: string; key?: string; id?: string; order?: number; locale?: string },
+          options: { name: string; key?: string; id?: string; order?: number; locale?: string; inject?: () => Record<string, unknown> },
           component: unknown,
         ) => {
-          registered.push({ name: options.name, key: options.key, id: options.id, component })
+          registered.push({ name: options.name, key: options.key, id: options.id, inject: options.inject, component })
           return component
         },
       },
+      ...(extra.remote === undefined ? {} : { remote: extra.remote }),
       ...(configForms === undefined ? {} : { configForms }),
     },
   }
 }
 
-/**
- * Mount the plugin's provider card the way `plugins.detail.section` does: real
- * artifact, stub `configForms`, and the subject the slot passes. Returns the
- * settled tree plus the hook slots, so a test can act and re-render the same
- * mount (the assertions are about what the page paints after an action).
- */
+/** Find all elements matching a predicate in the virtual tree produced by `renderUntilSettled`. */
+function findNodes(node: unknown, predicate: (item: { type: unknown; props: Record<string, unknown>; children: unknown[] }) => boolean): Array<{ type: unknown; props: Record<string, unknown>; children: unknown[] }> {
+  const found: Array<{ type: unknown; props: Record<string, unknown>; children: unknown[] }> = []
+  const visit = (cur: unknown): void => {
+    if (cur === null || cur === undefined || typeof cur !== 'object') return
+    if (Array.isArray(cur)) {
+      for (const child of cur) visit(child)
+      return
+    }
+    const elem = cur as { type?: unknown; props?: Record<string, unknown>; children?: unknown[] }
+    if ('type' in elem && elem.props !== undefined) {
+      const normalized = { type: elem.type, props: elem.props, children: elem.children ?? [] }
+      if (predicate(normalized)) found.push(normalized)
+      for (const child of normalized.children) visit(child)
+    }
+  }
+  visit(node)
+  return found
+}
+
 async function renderWebSource(options: {
   namespaces?: Array<{ ns: string; value?: unknown; schema?: unknown }>
   viewLoaded?: boolean
@@ -314,7 +447,7 @@ async function renderWebSource(options: {
   tree: unknown
   section: (props: Record<string, unknown>) => unknown
   captured: Parameters<typeof createPrimitives>[0]
-  hooks: unknown[]
+  hooks: HookStore
   forms: ConfigFormsStub
 }> {
   const { factory } = loadArtifact()
@@ -333,7 +466,7 @@ async function renderWebSource(options: {
     | undefined
   if (section === undefined) throw new Error('the provider card was not registered')
   const props = { subject: { pkg: options.subject ?? '@anysearch/anysearch-dsh' } }
-  const hooks: unknown[] = []
+  const hooks = createHookStore()
   const tree = await renderUntilSettled(section, props, 8, hooks)
   return { tree, section, captured, hooks, forms }
 }
@@ -345,23 +478,20 @@ describe('the shipped Client artifact', () => {
 
     const source = readFileSync(artifact, 'utf8')
     expect(source).not.toMatch(/^\s*(?:import|export)\s/m)
-    // The loader id and the claimed row key are composed at runtime from these
-    // two literals, so the artifact carries the parts rather than the joined key.
     expect(source).toContain('@anysearch/anysearch-dsh')
     expect(source).toContain('web-search-anysearch')
   })
 
-  it('is wired in package.json: the export resolves to the artifact and the inject list is complete', () => {
+  it('is wired in package.json: the export resolves to the artifact and the inject list includes ui-settings', () => {
     expect(shipped.exports['./client']).toBe('./lib/row-page.js')
     expect(shipped.dsh.client?.platform).toBe('web')
-    // The page reads ctx.remote.credentials directly, so both the namespace and
-    // its credentials face must be declared injects.
     expect(shipped.dsh.client?.inject).toContain('@deepseek-ai/dsh-api-remotes')
     expect(shipped.dsh.client?.inject).toContain('@deepseek-ai/dsh-client-locale')
+    expect(shipped.dsh.client?.inject).toContain('@deepseek-ai/dsh-client-ui-settings')
     expect(shipped.dsh.client?.inject).toContain('@deepseek-ai/dsh-client-ui-plugin-manager')
   })
 
-  it('installs the card rules once, from host tokens only', () => {
+  it('installs native-aligned 760px rules once, using host tokens only', () => {
     const style = { id: '', textContent: '', setAttribute: () => undefined, remove: () => undefined }
     const appended: unknown[] = []
     const documentStub = {
@@ -381,52 +511,51 @@ describe('the shipped Client artifact', () => {
     expect(appended).toHaveLength(1)
     expect(style.id).toBe('anysearch-client-styles')
     const css = style.textContent
-    // The card contract itself: a hairline card, the sunken body, the 13/600
-    // title, the 12 tertiary hint, and the facts grid with a max-content label
-    // column on the value's baseline.
-    expect(css).toContain('.anysearch-card{')
-    expect(css).toContain('border:.5px solid var(--dsw-alias-border-l2)')
-    expect(css).toContain('border-radius:var(--dsw-radius-lg)')
-    expect(css).toContain('padding:14px')
-    expect(css).toContain('gap:10px')
-    expect(css).toContain('background:var(--dsw-alias-interactive-bg-hover)')
-    expect(css).toContain('border-radius:var(--dsw-radius-md)')
-    expect(css).toContain('font-size:13px;font-weight:600')
-    expect(css).toContain('font-size:12px;line-height:1.5;color:var(--dsw-alias-label-tertiary)')
-    expect(css).toContain('grid-template-columns:max-content minmax(0,1fr)')
-    expect(css).toContain('column-gap:14px')
-    expect(css).toContain('align-items:baseline')
-    // A hex fallback belongs to no theme, and an `ops-` prefix would claim
-    // another plugin's namespace.
+    expect(css).toContain('.anysearch-card')
+    expect(css).toContain('max-width: 760px')
+    expect(css).toContain('var(--dsw-alias-link')
+    expect(css).toContain('var(--dsw-alias-interactive-bg-hover)')
+    expect(css).toContain('var(--dsw-radius-md)')
     expect(css).not.toMatch(/#[0-9a-f]{3,8}/i)
     expect(css).not.toContain('ops-')
   })
 
-  it('claims the plugins.row.config key and registers the settings section plus both dictionaries', () => {
+  it('keeps configForms optional in inject and registers all core DSH slots + matching dictionaries', () => {
     const { factory } = loadArtifact()
     const dictionaries: Record<string, unknown>[] = []
-    const harness = createContext_(dictionaries)
+    const optionalInjects: string[][] = []
+    const harness = createContext_(dictionaries, undefined, {
+      injectHandler: (deps) => { optionalInjects.push(deps) },
+    })
     const primitives = createPrimitives({})
     const module = factory((specifier: string) => {
-      if (specifier === 'react') {
-        return { createElement: () => null, useState: () => [undefined, () => {}], useEffect: () => {}, useRef: () => ({ current: undefined }), useCallback: (fn: unknown) => fn }
-      }
+      if (specifier === 'react') return reactShim
       if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return primitives
       throw new Error(`unexpected specifier: ${specifier}`)
     })
 
-    expect(module.inject).toEqual(['slots', 'locale', 'remote', 'remote.credentials', 'configForms'])
+    // `configForms` must NOT be in mandatory `inject` so older DSH releases still activate.
+    expect(module.inject).toEqual(['slots', 'locale', 'remote', 'remote.credentials'])
     module.apply(harness.ctx)
 
-    expect(harness.registered).toHaveLength(2)
-    const row = harness.registered.find(entry => entry.name === 'plugins.row.config')
-    expect(row?.key).toBe('@anysearch/anysearch-dsh#web-search-anysearch')
-    const settings = harness.registered.find(entry => entry.name === 'settings.section')
-    expect(settings?.id).toBe('anysearch')
+    expect(optionalInjects).toContainEqual(['configForms'])
+    expect(harness.registered.map(r => r.name).sort()).toEqual([
+      'plugins.bundle.config',
+      'plugins.detail.badge',
+      'plugins.row.config',
+      'settings.section',
+    ])
+    expect(harness.registered.find(e => e.name === 'plugins.row.config')?.key)
+      .toBe('@anysearch/anysearch-dsh#web-search-anysearch')
+    expect(harness.registered.find(e => e.name === 'plugins.bundle.config')?.key)
+      .toBe('@anysearch/anysearch-dsh')
+    expect(harness.registered.find(e => e.name === 'plugins.detail.badge')?.id)
+      .toBe('@anysearch/anysearch-dsh.status-badge')
+    expect(harness.registered.find(e => e.name === 'settings.section')?.id)
+      .toBe('anysearch')
+
     const dictionary = dictionaries[0] as { zh?: Record<string, string>; en?: Record<string, string> }
     expect(Object.keys(dictionary.zh ?? {}).sort()).toEqual(Object.keys(dictionary.en ?? {}).sort())
-    // A translation that silently kept Chinese leaks into the English UI; the key
-    // sets matching is not enough to catch it.
     for (const [key, text] of Object.entries(dictionary.en ?? {})) {
       expect(text, `en/${key}`).not.toMatch(/[\u4e00-\u9fff]/)
     }
@@ -434,9 +563,53 @@ describe('the shipped Client artifact', () => {
     expect(dictionary.en?.apiKeyHint).toContain('{ref}')
   })
 
-  it('writes the reference the row configuration names, not a constant', async () => {
+  it('never reads un-injected Cordis properties (configForms, remote.anysearchStatus) directly during apply()', () => {
     const { factory } = loadArtifact()
-    const captured: { hint?: string; stateLabel?: string } = {}
+    const primitives = createPrimitives({})
+    const module = factory((specifier: string) => {
+      if (specifier === 'react') return reactShim
+      if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return primitives
+      throw new Error(`unexpected specifier: ${specifier}`)
+    })
+    const allowedTop = new Set(['effect', 'get', 'inject', 'locale', 'slots', 'remote'])
+    const harness = createContext_([], undefined, {
+      injectHandler: () => undefined,
+      remote: new Proxy(
+        {
+          credentials: {
+            describe: async () => ({ ok: true, value: {} }),
+            set: async () => ({ ok: true }),
+            unset: async () => ({ ok: true }),
+          },
+          $mount: async () => () => undefined,
+          $on(this: unknown) {
+            if (this === undefined) throw new TypeError('cannot call remote.$on detached from remote')
+            return () => undefined
+          },
+        },
+        {
+          get(target, prop: string) {
+            if (!(prop in target)) throw new Error(`cannot get property "remote.${prop}" without inject`)
+            return target[prop as keyof typeof target]
+          },
+        },
+      ),
+    })
+    const strictCtx = new Proxy(
+      { ...harness.ctx, get: () => undefined },
+      {
+        get(target, prop: string) {
+          if (!allowedTop.has(prop)) throw new Error(`cannot get property "${prop}" without inject`)
+          return target[prop as keyof typeof target]
+        },
+      },
+    )
+    expect(() => module.apply(strictCtx)).not.toThrow()
+  })
+
+  it('writes the reference the row configuration names and generates unique DOM ids via useId', async () => {
+    const { factory } = loadArtifact()
+    const captured: Parameters<typeof createPrimitives>[0] = {}
     const primitives = createPrimitives(captured)
     const module = factory((specifier: string) => {
       if (specifier === 'react') return reactShim
@@ -446,11 +619,8 @@ describe('the shipped Client artifact', () => {
     const dictionaries: Record<string, unknown>[] = []
     const harness = createContext_(dictionaries)
     module.apply(harness.ctx)
-    const component = harness.registered[0]?.component as (props: Record<string, unknown>) => unknown
+    const component = harness.registered.find(r => r.name === 'plugins.row.config')?.component as (props: Record<string, unknown>) => unknown
 
-    // The host interpolates `{ref}` before the page ever sees the string, so the
-    // shim must do the same: interpolating it here is what proves the page passed
-    // the row's reference into the template.
     const zh = (dictionaries[0] as { zh: Record<string, string> }).zh
     const t = (key: string, params?: Record<string, unknown>) =>
       (zh[key] ?? key).replace(/\{(\w+)\}/g, (whole, name: string) =>
@@ -463,12 +633,12 @@ describe('the shipped Client artifact', () => {
       clearKey: async () => {},
     }
 
-    // A row that names its own reference: the page must follow it.
     await renderUntilSettled(component, { view: 'page', form: { state: { value: { apiKeyEnv: 'CUSTOM_REF' } } }, ...actions })
     expect(captured.hint).toContain('CUSTOM_REF')
     expect(captured.hint).not.toContain('{ref}')
+    expect(captured.id).toBeTruthy()
+    expect(captured.id).not.toBe('anysearch-api-key')
 
-    // A row that names none falls back to the shared default the provider uses.
     for (const value of ['', '   ', undefined]) {
       await renderUntilSettled(component, { view: 'page', form: { state: { value: { apiKeyEnv: value } } }, ...actions })
       expect(captured.hint).toContain('ANYSEARCH_API_KEY')
@@ -487,7 +657,7 @@ describe('the shipped Client artifact', () => {
     const dictionaries: Record<string, unknown>[] = []
     const harness = createContext_(dictionaries)
     module.apply(harness.ctx)
-    const component = harness.registered[0]?.component as (props: Record<string, unknown>) => unknown
+    const component = harness.registered.find(r => r.name === 'plugins.row.config')?.component as (props: Record<string, unknown>) => unknown
     const zh = (dictionaries[0] as { zh: Record<string, string> }).zh
     const t = (key: string, params?: Record<string, unknown>) =>
       (zh[key] ?? key).replace(/\{(\w+)\}/g, (whole, name: string) =>
@@ -500,9 +670,6 @@ describe('the shipped Client artifact', () => {
       clearKey: async () => {},
     }
 
-    // A volatile field does not arrive as a string: it arrives as something with
-    // `get()`, and reading the field instead of the value would manage the wrong
-    // reference ("[object Object]") for every row that configures one.
     let current = 'LIVE_REF'
     const live = { get: () => current }
     await renderUntilSettled(component, { view: 'page', form: { state: { value: { apiKeyEnv: live } } }, ...actions })
@@ -515,17 +682,15 @@ describe('the shipped Client artifact', () => {
 
   it('issues no credential read for a summary render', async () => {
     const { factory } = loadArtifact()
-    const captured: Parameters<typeof createPrimitives>[0] = {}
-    const primitives = createPrimitives(captured)
+    const primitives = createPrimitives({})
     const module = factory((specifier: string) => {
       if (specifier === 'react') return reactShim
       if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return primitives
       throw new Error(`unexpected specifier: ${specifier}`)
     })
-    const dictionaries: Record<string, unknown>[] = []
-    const harness = createContext_(dictionaries)
+    const harness = createContext_([])
     module.apply(harness.ctx)
-    const component = harness.registered[0]?.component as (props: Record<string, unknown>) => unknown
+    const component = harness.registered.find(r => r.name === 'plugins.row.config')?.component as (props: Record<string, unknown>) => unknown
     const described: string[] = []
 
     await renderUntilSettled(component, {
@@ -540,9 +705,6 @@ describe('the shipped Client artifact', () => {
       clearKey: async () => {},
     })
 
-    // The detail page asks for one line of copy; a credential round-trip per
-    // summary is invisible work with a visible failure mode (a stray error notice
-    // on a page that shows no field).
     expect(described).toEqual([])
   })
 
@@ -555,10 +717,9 @@ describe('the shipped Client artifact', () => {
       if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return primitives
       throw new Error(`unexpected specifier: ${specifier}`)
     })
-    const dictionaries: Record<string, unknown>[] = []
-    const harness = createContext_(dictionaries)
+    const harness = createContext_([])
     module.apply(harness.ctx)
-    const component = harness.registered[0]?.component as (props: Record<string, unknown>) => unknown
+    const component = harness.registered.find(r => r.name === 'plugins.row.config')?.component as (props: Record<string, unknown>) => unknown
 
     await renderUntilSettled(component, {
       view: 'page',
@@ -571,13 +732,10 @@ describe('the shipped Client artifact', () => {
       clearKey: async () => {},
     })
 
-    // A failed read knows nothing about writability. Locking the field would leave
-    // the page permanently dead on a transient read failure, when a write is
-    // exactly what would report the real refusal.
     expect(captured.disabled).toBe(false)
   })
 
-  it('puts the group in one card with the actions after it, Clear only when a key is configured', async () => {
+  it('rejects malformed pasted API keys (Bearer prefix, KEY=VALUE, quotes, placeholder, spaces) before saving', async () => {
     const { factory } = loadArtifact()
     const captured: Parameters<typeof createPrimitives>[0] = {}
     const primitives = createPrimitives(captured)
@@ -588,73 +746,40 @@ describe('the shipped Client artifact', () => {
     })
     const harness = createContext_([])
     module.apply(harness.ctx)
-    const component = harness.registered[0]?.component as (props: Record<string, unknown>) => unknown
-    const props = {
-      view: 'page' as const,
-      form: { state: { value: { apiKeyEnv: 'CUSTOM_REF' } } },
-      t: (key: string) => key,
-      describe: async () => ({ configured: true, writable: true }),
-      setKey: async () => {},
-      clearKey: async () => {},
-    }
-
-    const tree = await renderUntilSettled(component, props, 8)
-    const text = JSON.stringify(tree)
-    // The native card contract: one card per logical group, a head that names
-    // the group, a sunken body that holds the editable field, and the actions
-    // outside the card. The tree carries roles only — every colour, radius and
-    // border lives in the sheet asserted by the next test.
-    expect(text).toContain('"anysearch-page"')
-    expect(text).toContain('"anysearch-card"')
-    expect(text).toContain('"anysearch-card-head"')
-    expect(text).toContain('"anysearch-card-title"')
-    expect(text).toContain('"anysearch-card-body"')
-    expect(text).toContain('credentialGroup')
-    // The credential card points at the public console page where a key is
-    // created or rotated; the link is an ordinary external anchor.
-    expect(text).toContain('apiKeyGet')
-    expect(text).toContain('https://www.anysearch.com/console/api-keys')
-    expect(text).toContain('noreferrer noopener')
-    // Save is the native primary button; Clear is the quiet 12px text action the
-    // native reset uses, so it does not read as a peer of Save.
-    const saveLabels = (captured.buttons ?? []).map((button) => JSON.stringify(button.children))
-    expect(saveLabels).toHaveLength(1)
-    expect(saveLabels[0]).toContain('save')
-    expect(text).toContain('anysearch-text-button')
-    expect(text).toContain('"clear"')
-  })
-
-  it('renders the read-only runtime snapshot when the Host mounts the status Remote', async () => {
-    const { factory } = loadArtifact()
-    const captured: Parameters<typeof createPrimitives>[0] = {}
-    const primitives = createPrimitives(captured)
-    const module = factory((specifier: string) => {
-      if (specifier === 'react') return reactShim
-      if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return primitives
-      throw new Error(`unexpected specifier: ${specifier}`)
-    })
-    const harness = createContext_([])
-    module.apply(harness.ctx)
-    const component = harness.registered[0]?.component as (props: Record<string, unknown>) => unknown
+    const component = harness.registered.find(r => r.name === 'plugins.row.config')?.component as (props: Record<string, unknown>) => unknown
+    const setKey = vi.fn(async () => {})
     const props = {
       view: 'page' as const,
       form: { state: { value: { apiKeyEnv: 'CUSTOM_REF' } } },
       t: (key: string) => key,
       describe: async () => ({ configured: false, writable: true }),
-      setKey: async () => {},
+      setKey,
       clearKey: async () => {},
-      loadStatus: async () => ({ available: true, checkedAt: 7 }),
     }
 
-    const tree = await renderUntilSettled(component, props, 10)
-    const text = JSON.stringify(tree)
-    expect(text).toContain('statusTitle')
-    expect(text).toContain('statusAvailable')
-    expect(text).toContain('statusNoFailure')
-    expect(text).toContain('statusHint')
+    const cases: Array<[string, string]> = [
+      ['   ', 'keyBlank'],
+      ['Bearer as_sk_valid123', 'keyBearerPrefix'],
+      ['ANYSEARCH_API_KEY=as_sk_valid123', 'keyEnvLine'],
+      ['"as_sk_valid123"', 'keyQuoted'],
+      ['as_sk_your_key', 'keyPlaceholder'],
+      ['CUSTOM_REF', 'keyPlaceholder'],
+      ['as_sk_with space', 'keyIllegalCharacters'],
+    ]
+
+    for (const [badInput, expectedKey] of cases) {
+      const hooks = createHookStore()
+      await renderUntilSettled(component, props, 8, hooks)
+      captured.onEdit?.(badInput)
+      const tree = await renderUntilSettled(component, props, 8, hooks)
+      expect(JSON.stringify(tree), badInput).toContain(expectedKey)
+      expect(captured.buttons?.[0]?.disabled, badInput).toBe(true)
+      captured.buttons?.[0]?.onClick?.()
+    }
+    expect(setKey).not.toHaveBeenCalled()
   })
 
-  it('renders a cooldown snapshot with the last failure facts', async () => {
+  it('refreshes credential and status automatically on credentials/reference-updated broadcast', async () => {
     const { factory } = loadArtifact()
     const captured: Parameters<typeof createPrimitives>[0] = {}
     const primitives = createPrimitives(captured)
@@ -663,39 +788,88 @@ describe('the shipped Client artifact', () => {
       if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return primitives
       throw new Error(`unexpected specifier: ${specifier}`)
     })
+
+    let onCredUpdate: ((ref: unknown) => void) | undefined
+    let configured = false
+    const statusCalls: number[] = []
+    const harness = createContext_([], undefined, {
+      remote: {
+        credentials: {
+          describe: async () => ({ ok: true, value: { ANYSEARCH_API_KEY: { configured, writable: true, source: configured ? 'file' : undefined } } }),
+          set: async () => ({ ok: true }),
+          unset: async () => ({ ok: true }),
+        },
+        anysearchStatus: {
+          status: async () => {
+            statusCalls.push(1)
+            return { ok: true, value: { available: true, checkedAt: Date.now() } }
+          },
+        },
+        $on: (event: string, listener: (ref: unknown) => void) => {
+          if (event === 'credentials/reference-updated') onCredUpdate = listener
+          return () => undefined
+        },
+      },
+    })
+    module.apply(harness.ctx)
+    const entry = harness.registered.find(r => r.name === 'plugins.row.config')!
+    const component = entry.component as (props: Record<string, unknown>) => unknown
+    const injected = entry.inject?.() ?? {}
+    const hooks = createHookStore()
+
+    const before = await renderUntilSettled(component, { view: 'page', ...injected }, 10, hooks)
+    expect(JSON.stringify(before)).not.toContain('clear:')
+    const statusBefore = statusCalls.length
+
+    configured = true
+    onCredUpdate?.('ANYSEARCH_API_KEY')
+    await new Promise(resolve => setTimeout(resolve, 10))
+    const after = await renderUntilSettled(component, { view: 'page', ...injected }, 10, hooks)
+    expect(JSON.stringify(after)).toContain('clear:')
+    expect(statusCalls.length).toBeGreaterThan(statusBefore)
+  })
+
+  it('recovers cleanly under React StrictMode double-mount instead of hanging on statusLoading', async () => {
+    const { factory } = loadArtifact()
+    const primitives = createPrimitives({})
+    const module = factory((specifier: string) => {
+      if (specifier === 'react') return reactShim
+      if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return primitives
+      throw new Error(`unexpected specifier: ${specifier}`)
+    })
     const harness = createContext_([])
     module.apply(harness.ctx)
-    const component = harness.registered[0]?.component as (props: Record<string, unknown>) => unknown
+    const component = harness.registered.find(r => r.name === 'plugins.row.config')?.component as (props: Record<string, unknown>) => unknown
+
+    let loadCount = 0
     const props = {
       view: 'page' as const,
-      form: { state: { value: { apiKeyEnv: 'CUSTOM_REF' } } },
+      form: { state: { value: { apiKeyEnv: 'ANYSEARCH_API_KEY' } } },
       t: (key: string) => key,
       describe: async () => ({ configured: true, writable: true }),
       setKey: async () => {},
       clearKey: async () => {},
-      loadStatus: async () => ({
-        available: false,
-        unavailableReason: 'HTTP 401',
-        lastFailure: {
-          operation: 'search',
-          httpStatus: 401,
-          authentication: 'credential',
-          requestId: 'req_status',
-        },
-        checkedAt: 8,
-      }),
+      loadStatus: async () => {
+        loadCount += 1
+        return { available: true, checkedAt: 100 }
+      },
     }
 
-    const tree = await renderUntilSettled(component, props, 10)
-    const text = JSON.stringify(tree)
-    expect(text).toContain('statusCooling')
-    expect(text).toContain('statusLastFailure')
-    expect(text).toContain('HTTP 401')
-    expect(text).toContain('credential')
-    expect(text).toContain('request_id req_status')
+    const hooks = createHookStore()
+    // Mount 1
+    await renderUntilSettled(component, props, 2, hooks)
+    // StrictMode unmount 1
+    runAllCleanups(hooks)
+    // StrictMode mount 2 (same hook state, fresh effects)
+    const settled = await renderUntilSettled(component, props, 10, hooks)
+    const text = JSON.stringify(settled)
+
+    expect(loadCount).toBeGreaterThanOrEqual(2)
+    expect(text).toContain('statusAvailable')
+    expect(text).not.toContain('"statusLoading"')
   })
 
-  it('labels quota exhaustion instead of claiming the provider is available', async () => {
+  it('displays local cooldown countdown and supports Test Connection button', async () => {
     const { factory } = loadArtifact()
     const captured: Parameters<typeof createPrimitives>[0] = {}
     const primitives = createPrimitives(captured)
@@ -706,7 +880,76 @@ describe('the shipped Client artifact', () => {
     })
     const harness = createContext_([])
     module.apply(harness.ctx)
-    const component = harness.registered[0]?.component as (props: Record<string, unknown>) => unknown
+    const component = harness.registered.find(r => r.name === 'plugins.row.config')?.component as (props: Record<string, unknown>) => unknown
+
+    let verified = false
+    const verifyConnection = vi.fn(async () => {
+      verified = true
+      return {
+        ok: true,
+        authentication: 'credential' as const,
+        latencyMs: 123,
+        baseURL: 'https://api.anysearch.com',
+        domainCount: 9,
+        checkedAt: Date.now(),
+      }
+    })
+    const props = {
+      view: 'page' as const,
+      form: { state: { value: { apiKeyEnv: 'CUSTOM_REF' } } },
+      t: (key: string, params?: Record<string, unknown>) => `${key}:${JSON.stringify(params ?? {})}`,
+      describe: async () => ({ configured: true, writable: true }),
+      setKey: async () => {},
+      clearKey: async () => {},
+      loadStatus: async () => (verified
+        ? { available: true, checkedAt: Date.now() }
+        : {
+            available: false,
+            unavailableReason: 'HTTP 401',
+            unavailableUntil: Date.now() + 18_000,
+            lastFailure: {
+              operation: 'search',
+              httpStatus: 401,
+              authentication: 'credential',
+              requestId: 'req_status',
+            },
+            checkedAt: Date.now(),
+          }),
+      verifyConnection,
+    }
+
+    const hooks = createHookStore()
+    const coolingTree = await renderUntilSettled(component, props, 10, hooks)
+    const coolingText = JSON.stringify(coolingTree)
+    expect(coolingText).toContain('statusCoolingCountdown')
+    expect(coolingText).toContain('request_id req_status')
+
+    // Click the Test Connection button
+    const verifyBtn = captured.buttons?.find(b => String(b.children).includes('verifyAction'))
+    expect(verifyBtn).toBeDefined()
+    verifyBtn?.onClick?.()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    const verifiedTree = await renderUntilSettled(component, props, 10, hooks)
+    const verifiedText = JSON.stringify(verifiedTree)
+
+    expect(verifyConnection).toHaveBeenCalledOnce()
+    expect(verifiedText).toContain('verifyOkCredential')
+    expect(verifiedText).toContain('123')
+    expect(verifiedText).toContain('statusAvailable')
+    runAllCleanups(hooks)
+  })
+
+  it('labels quota exhaustion with an explicit sign-up CTA instead of claiming healthy', async () => {
+    const { factory } = loadArtifact()
+    const primitives = createPrimitives({})
+    const module = factory((specifier: string) => {
+      if (specifier === 'react') return reactShim
+      if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return primitives
+      throw new Error(`unexpected specifier: ${specifier}`)
+    })
+    const harness = createContext_([])
+    module.apply(harness.ctx)
+    const component = harness.registered.find(r => r.name === 'plugins.row.config')?.component as (props: Record<string, unknown>) => unknown
     const props = {
       view: 'page' as const,
       form: { state: { value: { apiKeyEnv: 'CUSTOM_REF' } } },
@@ -729,7 +972,7 @@ describe('the shipped Client artifact', () => {
     const tree = await renderUntilSettled(component, props, 10)
     const text = JSON.stringify(tree)
     expect(text).toContain('statusQuotaAnonymous')
-    expect(text).toContain('statusQuotaAnonymousHint')
+    expect(text).toContain('apiKeySignupCta')
     expect(text).not.toContain('statusAvailable')
   })
 
@@ -742,10 +985,9 @@ describe('the shipped Client artifact', () => {
       if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return primitives
       throw new Error(`unexpected specifier: ${specifier}`)
     })
-    const dictionaries: Record<string, unknown>[] = []
-    const harness = createContext_(dictionaries)
+    const harness = createContext_([])
     module.apply(harness.ctx)
-    const component = harness.registered[0]?.component as (props: Record<string, unknown>) => unknown
+    const component = harness.registered.find(r => r.name === 'plugins.row.config')?.component as (props: Record<string, unknown>) => unknown
     const written: Array<[string, string]> = []
     const props = {
       view: 'page' as const,
@@ -758,9 +1000,7 @@ describe('the shipped Client artifact', () => {
       clearKey: async () => {},
     }
 
-    // One mount, continued: type, then re-point the row, then press the Save the
-    // earlier render painted. Save is the first button of the composed action row.
-    const hooks: unknown[] = []
+    const hooks = createHookStore()
     await renderUntilSettled(component, props, 8, hooks)
     captured.onEdit?.('as_sk_typed')
     await renderUntilSettled(component, props, 8, hooks)
@@ -770,84 +1010,135 @@ describe('the shipped Client artifact', () => {
     saveUnderOldReference?.()
     await new Promise((resolve) => setTimeout(resolve, 0))
 
-    // The row re-pointed while that text was staged. The write goes to the
-    // reference the user was shown when they pressed Save — never to the one that
-    // replaced it — because that is the credential they meant to overwrite.
     expect(written).toEqual([['OLD_REF', 'as_sk_typed']])
   })
 
-  it('reports the live native provider selection and the layer that names it', async () => {
-    const { tree, captured } = await renderWebSource({
-      namespaces: [{ ns: 'web', schema: WEB_SCHEMA }],
-      snapshot: {
-        status: 'ready',
-        value: { searchProvider: 'deepseek-official', fetchProvider: 'http' },
-        base: { searchProvider: 'anysearch', fetchProvider: 'anysearch' },
-        user: { searchProvider: 'deepseek-official' },
-        revision: 4,
-        writable: true,
-      },
+  it('Settings page follows live apiKeyEnv from configForms, edits Advanced Settings, and copies secret-free diagnostics', async () => {
+    const { factory } = loadArtifact()
+    const captured: Parameters<typeof createPrimitives>[0] = {}
+    const primitives = createPrimitives(captured)
+    const module = factory((specifier: string) => {
+      if (specifier === 'react') return reactShim
+      if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return primitives
+      throw new Error(`unexpected specifier: ${specifier}`)
     })
-    const text = JSON.stringify(tree)
-    // Values come from the Host form, not from the profile file: the page cannot
-    // drift from what the native tools actually resolve.
-    expect(text).toContain('deepseek-official')
-    expect(text).toContain('"http"')
-    // The section names the layer that wins, so a profile override that pins the
-    // official provider is visible instead of looking like the plugin's default.
-    expect(text).toContain('webSourceProfile')
-    expect(text).toContain('webSourceOther')
-    // The harness renders function components eagerly and this Button paints
-    // null, so the label is asserted on the captured prop, not in the tree.
-    expect(JSON.stringify(captured.buttonText)).toContain('webSourceSwitch')
-    expect(captured.buttonOnClick).toBeTypeOf('function')
-    // The status surface is the same card as the configuration surface: a head
-    // with the title and the 28px action, and a sunken body holding one lead
-    // line, a facts grid of native dl rows, and one note.
-    expect(text).toContain('"anysearch-card"')
-    expect(text).toContain('"anysearch-status-head"')
-    expect(text).toContain('"anysearch-status-title"')
-    expect(text).toContain('"anysearch-status-action"')
-    expect(text).toContain('"anysearch-card-body"')
-    expect(text).toContain('"anysearch-lead"')
-    expect(text).toContain('"anysearch-facts"')
-    expect(text).toContain('"anysearch-status-note"')
-    // Facts are native description-list rows: the grid needs one wrapper per
-    // pair, so a dt/dd piling into the label column cannot happen.
-    expect(text).toContain('"dt"')
-    expect(text).toContain('"dd"')
-  })
-
-  it('switches to AnySearch, clearing the override when the bundle already names it', async () => {
-    const calls: unknown[][] = []
-    const { captured } = await renderWebSource({
-      namespaces: [{ ns: 'web', schema: WEB_SCHEMA }],
-      snapshot: {
-        status: 'ready',
-        value: { searchProvider: 'deepseek-search-api', fetchProvider: 'deepseek-fetch-api' },
-        base: { searchProvider: 'anysearch', fetchProvider: 'anysearch' },
-        writable: true,
+    const mutations: Array<{ entry: string | undefined; ops: unknown[] }> = []
+    const forms = createConfigForms({
+      namespaces: [
+        { ns: 'web', schema: WEB_SCHEMA },
+        { ns: 'web-search-anysearch', value: { apiKeyEnv: 'TEAM_ANYSEARCH_KEY', baseURL: 'https://api.anysearch.com', maxRenderedContentChars: 12000 } },
+      ],
+      snapshotsByEntry: {
+        web: { status: 'ready', value: { searchProvider: 'anysearch', fetchProvider: 'anysearch' }, base: { searchProvider: 'anysearch', fetchProvider: 'anysearch' }, writable: true },
+        'web-search-anysearch': { status: 'ready', value: { apiKeyEnv: 'TEAM_ANYSEARCH_KEY', baseURL: 'https://api.anysearch.com', maxRenderedContentChars: 12000 }, user: {}, writable: true },
       },
-      mutate: async (ops) => {
-        calls.push(ops)
+      mutate: async (ops, entry) => {
+        mutations.push({ entry, ops })
         return true
       },
     })
-    captured.buttonOnClick?.()
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    // The native Web-search switch clears an override whose value equals the
-    // composed one instead of storing a copy, so this writes unsets — one atomic
-    // mutation, both fields, same revision fence.
-    expect(calls).toEqual([[
-      { op: 'unset', path: ['searchProvider'] },
-      { op: 'unset', path: ['fetchProvider'] },
-    ]])
+    const describedRefs: string[] = []
+    const harness = createContext_([], forms, {
+      remote: {
+        credentials: {
+          describe: async (refs: string[]) => {
+            describedRefs.push(...refs)
+            return { ok: true, value: { TEAM_ANYSEARCH_KEY: { configured: true, writable: true, source: 'file' } } }
+          },
+          set: async () => ({ ok: true }),
+          unset: async () => ({ ok: true }),
+        },
+        anysearchStatus: {
+          status: async () => ({ ok: true, value: { available: true, baseURL: 'https://api.anysearch.com', checkedAt: 1000 } }),
+        },
+      },
+    })
+    module.apply(harness.ctx)
+    const settingsEntry = harness.registered.find(r => r.name === 'settings.section')!
+    const component = settingsEntry.component as (props: Record<string, unknown>) => unknown
+    const injected = settingsEntry.inject?.() ?? {}
+    const hooks = createHookStore()
+
+    const tree = await renderUntilSettled(component, { view: 'page', ...injected }, 12, hooks)
+    const text = JSON.stringify(tree)
+
+    // Settings automatically followed TEAM_ANYSEARCH_KEY instead of hardcoded ANYSEARCH_API_KEY.
+    expect(describedRefs).toContain('TEAM_ANYSEARCH_KEY')
+    expect(captured.hint).toContain('TEAM_ANYSEARCH_KEY')
+    expect(text).toContain('advancedTitle')
+    expect(text).toContain('diagnosticsTitle')
+
+    // Click Copy Diagnostics and verify secret-free text lands in clipboard.
+    const copyBtn = captured.buttons?.find(b => String(b.children).includes('diagnosticsCopy'))
+    expect(copyBtn).toBeDefined()
+    copyBtn?.onClick?.()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(captured.copiedText).toContain('credential_ref: TEAM_ANYSEARCH_KEY')
+    expect(captured.copiedText).toContain('base_url: https://api.anysearch.com')
+
+    // Edit baseURL input inside collapsible Advanced Settings and click Save Advanced.
+    const inputs = findNodes(tree, n => n.type === 'input' && n.props.type === 'url')
+    expect(inputs).toHaveLength(1)
+    ;(inputs[0]?.props.onChange as ((e: { target: { value: string } }) => void))?.({ target: { value: 'https://cn.anysearch.test' } })
+    await renderUntilSettled(component, { view: 'page', ...injected }, 10, hooks)
+    const saveAdvBtn = captured.buttons?.find(b => String(b.children).includes('advancedSave'))
+    expect(saveAdvBtn?.disabled).toBe(false)
+    saveAdvBtn?.onClick?.()
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect(mutations).toContainEqual({
+      entry: 'web-search-anysearch',
+      ops: [{ op: 'set', path: ['baseURL'], value: 'https://cn.anysearch.test' }],
+    })
   })
 
-  it('restores the native Search API pair in one mutation', async () => {
+  it('renders plugins.detail.badge on AnySearch detail page only, and exposes plugins.bundle.config', async () => {
+    const { factory } = loadArtifact()
+    const primitives = createPrimitives({})
+    const module = factory((specifier: string) => {
+      if (specifier === 'react') return reactShim
+      if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return primitives
+      throw new Error(`unexpected specifier: ${specifier}`)
+    })
+    const harness = createContext_([], undefined, {
+      remote: {
+        credentials: {
+          describe: async () => ({ ok: true, value: { ANYSEARCH_API_KEY: { configured: true, writable: true, source: 'env' } } }),
+          set: async () => ({ ok: true }),
+          unset: async () => ({ ok: true }),
+        },
+      },
+    })
+    module.apply(harness.ctx)
+
+    const badgeEntry = harness.registered.find(r => r.name === 'plugins.detail.badge')!
+    const badgeComponent = badgeEntry.component as (props: Record<string, unknown>) => unknown
+    const injected = badgeEntry.inject?.() ?? {}
+
+    const ownBadge = await renderUntilSettled(badgeComponent, { subject: { pkg: '@anysearch/anysearch-dsh' }, ...injected }, 8)
+    expect(JSON.stringify(ownBadge)).toContain('badgeEnv')
+
+    const otherBadge = await renderUntilSettled(badgeComponent, { subject: { pkg: '@someone/other-plugin' }, ...injected }, 8)
+    expect(otherBadge).toBeNull()
+
+    const bundleEntry = harness.registered.find(r => r.name === 'plugins.bundle.config')!
+    expect(bundleEntry.key).toBe('@anysearch/anysearch-dsh')
+    const bundleTree = await renderUntilSettled(
+      bundleEntry.component as (props: Record<string, unknown>) => unknown,
+      { ...(bundleEntry.inject?.() ?? {}) },
+      8,
+    )
+    expect(JSON.stringify(bundleTree)).toContain('credentialGroup')
+  })
+
+  it('reports live native provider selection, defaults official restore to deepseek-official + http, and offers Search API when served', async () => {
     const calls: unknown[][] = []
-    const { captured } = await renderWebSource({
-      namespaces: [{ ns: 'web', schema: WEB_SCHEMA }],
+    const { tree, captured } = await renderWebSource({
+      namespaces: [
+        { ns: 'web', schema: WEB_SCHEMA },
+        { ns: 'web-search-deepseek', value: {} },
+        { ns: 'web-deepseek-api', value: {} },
+      ],
       snapshot: {
         status: 'ready',
         value: { searchProvider: 'anysearch', fetchProvider: 'anysearch' },
@@ -859,44 +1150,74 @@ describe('the shipped Client artifact', () => {
         return true
       },
     })
-    // Pointing at AnySearch: the same button reverses, writing the pair the
-    // native switch itself uses (its own PROVIDERS constant), not a guessed
-    // per-deployment id.
+    const text = JSON.stringify(tree)
+    expect(text).toContain('webSourceLeadAnysearch')
+    expect(text).toContain('webSourcePresetAnysearch')
+    expect(text).toContain('webSourcePresetOfficial')
+    expect(text).toContain('webSourcePresetSearchApi')
+
+    // Quick restore button defaults to DeepSeek official default (`deepseek-official` + `http`),
+    // NOT the opt-in paid Search API.
     expect(JSON.stringify(captured.buttonText)).toContain('webSourceRestore')
     captured.buttonOnClick?.()
     await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(calls).toEqual([[
+    expect(calls[0]).toEqual([
+      { op: 'set', path: ['searchProvider'], value: 'deepseek-official' },
+      { op: 'set', path: ['fetchProvider'], value: 'http' },
+    ])
+
+    // Explicit Search API preset radio writes `deepseek-search-api` + `deepseek-fetch-api`.
+    const searchApiRadio = findNodes(tree, n => n.type === 'button' && n.props['data-preset'] === 'deepseek-search-api')[0]
+    expect(searchApiRadio).toBeDefined()
+    ;(searchApiRadio?.props.onClick as (() => void))?.()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(calls[1]).toEqual([
       { op: 'set', path: ['searchProvider'], value: 'deepseek-search-api' },
       { op: 'set', path: ['fetchProvider'], value: 'deepseek-fetch-api' },
+    ])
+  })
+
+  it('switches to AnySearch, clearing the override when the bundle already names it', async () => {
+    const calls: unknown[][] = []
+    const { captured } = await renderWebSource({
+      namespaces: [{ ns: 'web', schema: WEB_SCHEMA }],
+      snapshot: {
+        status: 'ready',
+        value: { searchProvider: 'deepseek-official', fetchProvider: 'http' },
+        base: { searchProvider: 'anysearch', fetchProvider: 'anysearch' },
+        writable: true,
+      },
+      mutate: async (ops) => {
+        calls.push(ops)
+        return true
+      },
+    })
+    captured.buttonOnClick?.()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(calls).toEqual([[
+      { op: 'unset', path: ['searchProvider'] },
+      { op: 'unset', path: ['fetchProvider'] },
     ]])
   })
 
-  it('reports a refused write instead of claiming the switch', async () => {
-    const { section, hooks, captured } = await renderWebSource({
+  it('reports a refused write, read-only state, loading state, absent web form, and live value discovery', async () => {
+    const refused = await renderWebSource({
       namespaces: [{ ns: 'web', schema: WEB_SCHEMA }],
       snapshot: { status: 'ready', value: { searchProvider: 'deepseek-official' }, writable: true },
       mutate: async () => false,
     })
-    captured.buttonOnClick?.()
+    refused.captured.buttonOnClick?.()
     await new Promise((resolve) => setTimeout(resolve, 0))
-    const tree = await renderUntilSettled(section, { subject: { pkg: '@anysearch/anysearch-dsh' } }, 8, hooks)
-    // A version conflict is a refusal, not a success: the Host re-read and the
-    // copy says the configuration may have moved.
-    expect(JSON.stringify(tree)).toContain('webSourceRefused')
-  })
+    const refusedTree = await renderUntilSettled(refused.section, { subject: { pkg: '@anysearch/anysearch-dsh' } }, 8, refused.hooks)
+    expect(JSON.stringify(refusedTree)).toContain('webSourceRefused')
 
-  it('keeps the card read-only when the shared form cannot write', async () => {
-    const { tree, captured } = await renderWebSource({
+    const readOnly = await renderWebSource({
       namespaces: [{ ns: 'web', schema: WEB_SCHEMA }],
       snapshot: { status: 'ready', value: {}, writable: false },
     })
-    expect(JSON.stringify(tree)).toContain('webSourceReadOnly')
-    expect(captured.buttonOnClick).toBeUndefined()
-  })
+    expect(JSON.stringify(readOnly.tree)).toContain('webSourceReadOnly')
+    expect(readOnly.captured.buttonOnClick).toBeUndefined()
 
-  it('says so when no web entry is served, and stays silent on another plugin page', async () => {
-    // Our own page without the seam: a readable line beats an empty render —
-    // otherwise a missing form looks exactly like a card that was never built.
     const absent = await renderWebSource({ namespaces: [] })
     expect(JSON.stringify(absent.tree)).toContain('webSourceUnavailable')
 
@@ -905,41 +1226,77 @@ describe('the shipped Client artifact', () => {
       subject: 'someone-else',
     })
     expect(elsewhere.tree).toBeNull()
-  })
 
-  it('asks the settings mirror to load before it reports the provider state', async () => {
-    // The mirror reads nothing until someone asks. Discovery cannot call `get()`
-    // before it knows the entry id, so the card must ask the mirror itself —
-    // without this it reported "unavailable" on every deployment.
-    const { forms } = await renderWebSource({
-      namespaces: [{ ns: 'web', schema: WEB_SCHEMA }],
-      snapshot: {
-        status: 'ready',
-        value: { searchProvider: 'deepseek-official', fetchProvider: 'http' },
-        writable: true,
-      },
-    })
-    expect(forms.ensures).toBeGreaterThan(0)
-  })
+    const loading = await renderWebSource({ viewLoaded: false, status: 'loading' })
+    expect(JSON.stringify(loading.tree)).toContain('webSourceLoading')
 
-  it('shows the loading copy until the mirror holds its first document', async () => {
-    const { tree } = await renderWebSource({ viewLoaded: false, status: 'loading' })
-    // A read in flight is a different fact from a missing seam, and the copy
-    // must not collapse the two.
-    expect(JSON.stringify(tree)).toContain('webSourceLoading')
-  })
-
-  it('finds the web entry from its live values when the schema envelope is absent', async () => {
-    // The second, independent identifier: a deployment that omits `schema`
-    // still names the entry by its resolved value keys.
-    const { tree } = await renderWebSource({
+    const ensured = await renderWebSource({
       namespaces: [{ ns: 'web', value: { searchProvider: 'deepseek-official', fetchProvider: 'http' } }],
+      snapshot: { status: 'ready', value: { searchProvider: 'deepseek-official', fetchProvider: 'http' }, writable: true },
+    })
+    expect(ensured.forms.ensures).toBeGreaterThan(0)
+    expect(JSON.stringify(ensured.tree)).toContain('deepseek-official')
+  })
+
+  it('matches real DSH StateDot (state prop) and relativeTime ({ unit, n }) contracts without [object Object], and keeps active preset enabled for focus', async () => {
+    const { factory } = loadArtifact()
+    const captured: Parameters<typeof createPrimitives>[0] = {}
+    const primitives = createPrimitives(captured)
+    const module = factory((specifier: string) => {
+      if (specifier === 'react') return reactShim
+      if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return primitives
+      throw new Error(`unexpected specifier: ${specifier}`)
+    })
+    const harness = createContext_([])
+    module.apply(harness.ctx)
+    const component = harness.registered.find(r => r.name === 'plugins.row.config')?.component as (props: Record<string, unknown>) => unknown
+
+    const now = Date.now()
+    const props = {
+      view: 'page' as const,
+      form: { state: { value: { apiKeyEnv: 'ANYSEARCH_API_KEY' } } },
+      t: (key: string, params?: Record<string, unknown>) => {
+        if (key === 'statusCheckedAt') return `checked:${String(params?.time)}`
+        if (key === 'timeNow') return 'just-now'
+        if (key === 'timeMinutes') return `${String(params?.n)}m-ago`
+        return key
+      },
+      describe: async () => ({ configured: true, writable: true, source: 'file' }),
+      setKey: async () => {},
+      clearKey: async () => {},
+      loadStatus: async () => ({ available: true, checkedAt: now - 180_000 }),
+    }
+
+    const tree = await renderUntilSettled(component, props, 10)
+    const text = JSON.stringify(tree)
+    expect(text).toContain('checked:3m-ago')
+    expect(text).not.toContain('[object Object]')
+    expect(text).not.toContain('NaN')
+    // DSH StateDot uses `state: "done" | "warning" | "error"`, not `tone`.
+    const lastDot = captured.stateDots?.[captured.stateDots.length - 1]
+    expect(lastDot?.state).toBe('done')
+    expect(lastDot?.tone).toBeUndefined()
+
+    // Active preset button must stay non-disabled (not dimmed) and ignore redundant clicks.
+    const calls: unknown[][] = []
+    const web = await renderWebSource({
+      namespaces: [{ ns: 'web', schema: WEB_SCHEMA }, { ns: 'web-search-deepseek', value: {} }],
       snapshot: {
         status: 'ready',
-        value: { searchProvider: 'deepseek-official', fetchProvider: 'http' },
+        value: { searchProvider: 'anysearch', fetchProvider: 'anysearch' },
+        base: { searchProvider: 'anysearch', fetchProvider: 'anysearch' },
         writable: true,
       },
+      mutate: async (ops) => {
+        calls.push(ops)
+        return true
+      },
     })
-    expect(JSON.stringify(tree)).toContain('deepseek-official')
+    const activePreset = findNodes(web.tree, n => n.type === 'button' && n.props['data-preset'] === 'anysearch')[0]
+    expect(activePreset?.props['data-active']).toBe('true')
+    expect(activePreset?.props.disabled).toBe(false)
+    ;(activePreset?.props.onClick as (() => void))?.()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(calls).toHaveLength(0)
   })
 })

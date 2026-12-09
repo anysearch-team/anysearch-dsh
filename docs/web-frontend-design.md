@@ -1,6 +1,6 @@
 # AnySearch DSH 插件前端（Settings / 凭据 / 原生 Provider）背景与设计
 
-> 适用范围：`@anysearch/anysearch-dsh` 的 Client 半（`src/row-page.ts`、`lib/row-page.js`），以及它与 Host 半 `ctx.remote.credentials`、`ctx.configForms`、`anysearchStatus` 的协作方式。对应实现：PR #34 的前端改动，以及后续合并 `fix_availability_quota_recovery` 后的联合分支 `pr34_quota_combo`。版本：`0.2.1`（截至本文撰写时尚未发布；npm `latest` 仍为 `0.1.8`）。状态：设计已落地，`pnpm run check` 119 tests 通过；DSH `0.2.3-alpha.3` 兼容检查通过。
+> 适用范围：`@anysearch/anysearch-dsh` 的 Client 半（`src/client/`、`lib/row-page.js`），以及它与 Host 半 `ctx.remote.credentials`、`ctx.configForms`、`anysearchStatus` 的协作方式。对应实现：PR #34 的前端改动，以及后续合并 `fix_availability_quota_recovery` 后的联合分支 `pr34_quota_combo`。版本：`0.1.9`（在 npm `latest` `0.1.8` 基础上升级一个 patch）。状态：设计已落地并完成真机 UI 验收，`pnpm run check` 124 tests 通过；DSH `0.2.3-alpha.3` 兼容检查通过。
 
 ## 摘要
 
@@ -686,7 +686,7 @@ PASS 0.2.3-alpha.3
 | 手动测试 | 无该联合指南（指南来自 fix 分支，本地） | 可用性/额度指南 + Q-21 Settings 联合冒烟，仍只留本地 |
 | 打包 | `files` 未排除 `docs/manual-test-*.md`，也没有断言 | `files` 排除 `docs/manual-test-*.md`，并加打包断言 |
 | 测试 | 前端卡片与注册测试 | 119 tests；增加 `resolveCredential` 轮换、401/402/403 联合覆盖、状态快照/卡片 |
-| 版本 | `0.2.1` | `0.2.1`（尚未发布） |
+| 版本 | `0.2.1` | `0.1.9`（在已发布 `0.1.8` 基础上 +1 patch） |
 
 ### 10.2 我们 vs `fix_availability_quota_recovery`
 
@@ -699,7 +699,7 @@ PASS 0.2.3-alpha.3
 | `lastFailure()` / `unavailable()` | 实现结构化 API | 通过 `anysearchStatus/status` 在 UI 展示；实时流不在范围 |
 | 凭据解析 | `resolveApiKey()`（string） | 适配 PR #34 的 `resolveCredential()`（key + reference） |
 | 主要文件 | `src/client.ts`、`src/limits.ts`、`src/index.ts`、tests、docs | `src/row-page.ts`、`src/status.ts`、`src/typert.host.ts`、`client.ts` 合并适配、`package.json`、docs、tests |
-| 版本 | `0.1.8` | `0.2.1` |
+| 版本 | `0.1.8` | `0.1.9` |
 | 测试 | 85 tests（独立分支） | 119 tests（合并后） |
 | 手动测试 | 可用性/额度用例 | 增加 Q-21 Settings 联合冒烟 |
 | 设计文档 | `docs/availability-quota-design.md` | 额外有 `docs/web-frontend-design.md` |

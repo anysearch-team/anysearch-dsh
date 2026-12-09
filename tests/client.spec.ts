@@ -469,6 +469,139 @@ describe('AnySearchClient health', () => {
     expect(client.available()).toBe(false)
     expect(client.unavailable()).toBe('AnySearch base URL is invalid')
   })
+
+  it('clears an active cooldown immediately via invalidateCredential()', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({
+      code: 40101,
+      message: 'Invalid API key.',
+      data: null,
+    }, { status: 401 })))
+    const client = new AnySearchClient(options)
+
+    await expect(client.search({ query: 'first' })).rejects.toMatchObject({ httpStatus: 401 })
+    expect(client.available()).toBe(false)
+    expect(client.unavailableUntilEpoch()).toBeTypeOf('number')
+
+    // 0-second recovery when Host notifies a credential change.
+    client.invalidateCredential()
+    expect(client.available()).toBe(true)
+    expect(client.unavailable()).toBeUndefined()
+    expect(client.unavailableUntilEpoch()).toBeUndefined()
+    expect(client.lastFailure()).toBeUndefined()
+  })
+
+  it('prevents a stale in-flight 401 from poisoning a rotated healthy credential (credentialEpoch)', async () => {
+    let finishStaleRequest: ((res: Response) => void) | undefined
+    const fetchMock = vi.fn()
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => {
+        finishStaleRequest = resolve
+      }))
+      .mockResolvedValueOnce(jsonResponse(searchEnvelope()))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const resolveApiKey = vi.fn()
+      .mockResolvedValueOnce('as_sk_old_broken')
+      .mockResolvedValueOnce('as_sk_new_healthy')
+    const client = new AnySearchClient({ ...options, resolveApiKey })
+
+    const stalePromise = client.search({ query: 'stale' })
+    // Rotate key and complete a healthy request while the old request is still in flight.
+    await expect(client.search({ query: 'healthy' })).resolves.toMatchObject({ requestId: 'req_search' })
+
+    finishStaleRequest?.(jsonResponse({
+      code: 40101,
+      message: 'Invalid API key.',
+      data: null,
+    }, { status: 401 }))
+    await expect(stalePromise).rejects.toMatchObject({ httpStatus: 401 })
+
+    // The late 401 from epoch 0 must NOT poison epoch 1's healthy credential.
+    expect(client.available()).toBe(true)
+    expect(client.unavailable()).toBeUndefined()
+    expect(client.lastFailure()).toBeUndefined()
+  })
+
+  it('records non-HTTP failures (network, timeout, placeholder) in lastFailure without gating availability', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new TypeError('connection refused'))))
+    const client = new AnySearchClient(options)
+
+    await expect(client.search({ query: 'offline' })).rejects.toThrow('connection refused')
+    expect(client.available()).toBe(true)
+    expect(client.lastFailure()).toMatchObject({
+      operation: 'search',
+      kind: 'network',
+      message: expect.stringContaining('connection refused'),
+    })
+
+    const placeholderClient = new AnySearchClient({
+      ...options,
+      resolveApiKey: () => Promise.resolve('as_sk_your_key'),
+    })
+    await expect(placeholderClient.search({ query: 'placeholder' })).rejects.toThrow('placeholder')
+    expect(placeholderClient.available()).toBe(true)
+    expect(placeholderClient.lastFailure()).toMatchObject({
+      operation: 'search',
+      kind: 'credential',
+    })
+  })
+
+  it('probes connectivity and credentials via verify() without clearing anonymous 402 quota state', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({
+        code: -1,
+        message: 'daily_free_quota_exhausted',
+        error_code: 'daily_free_quota_exhausted',
+      }, { status: 402 }))
+      .mockResolvedValueOnce(jsonResponse({
+        code: 0,
+        message: 'success',
+        request_id: 'req_verify_anon',
+        data: { domains: [{ domain: 'web', description: 'Web', sub_domain_count: 1 }] },
+      }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const anonClient = new AnySearchClient({
+      baseURL: options.baseURL,
+      resolveApiKey: () => Promise.resolve(undefined),
+    })
+    await expect(anonClient.search({ query: 'anon' })).rejects.toMatchObject({ httpStatus: 402 })
+
+    const anonVerify = await anonClient.verify()
+    expect(anonVerify).toMatchObject({
+      ok: true,
+      authentication: 'anonymous',
+      domainCount: 1,
+      requestId: 'req_verify_anon',
+      baseURL: options.baseURL,
+    })
+    // Anonymous /v1/domains succeeding must not erase the recorded 402 search-quota state.
+    expect(anonClient.lastFailure()).toMatchObject({
+      httpStatus: 402,
+      authentication: 'anonymous',
+    })
+
+    // Credentialed verify clears an old 401 cooldown when the rotated key succeeds.
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ code: 40101, message: 'bad key' }, { status: 401 }))
+      .mockResolvedValueOnce(jsonResponse({
+        code: 0,
+        message: 'success',
+        request_id: 'req_verify_cred',
+        data: { domains: [{ domain: 'web', description: 'Web', sub_domain_count: 1 }] },
+      })))
+    const credKey = vi.fn()
+      .mockResolvedValueOnce('as_sk_bad')
+      .mockResolvedValueOnce('as_sk_good')
+    const credClient = new AnySearchClient({ baseURL: options.baseURL, resolveApiKey: credKey })
+    await expect(credClient.search({ query: 'fail' })).rejects.toMatchObject({ httpStatus: 401 })
+    expect(credClient.available()).toBe(false)
+
+    const credVerify = await credClient.verify()
+    expect(credVerify).toMatchObject({ ok: true, authentication: 'credential', domainCount: 1 })
+    expect(credClient.available()).toBe(true)
+    expect(credClient.lastFailure()).toBeUndefined()
+  })
 })
 
 describe('AnySearchClient failures', () => {

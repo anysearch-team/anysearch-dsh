@@ -39,7 +39,9 @@ export {
 export type {
   AnySearchClientOptions,
   AnySearchClientStatus,
+  AnySearchFailureKind,
   AnySearchOperation,
+  AnySearchVerifyResult,
 } from './client.ts'
 export {
   ANYSEARCH_PROVIDER_ID,
@@ -123,14 +125,15 @@ export interface Config {
 }
 
 /**
- * The config `apply` receives. `apiKeyEnv` is volatile — it rides the entry's
- * settings form, which is how the Plugins row page reads the accepted reference
- * back — so the loader hands that one field over as a live reference
- * ({@link LiveConfigField}) rather than the plain string a configuration file
- * states.
+ * The config `apply` receives. All three fields are volatile — they ride the
+ * entry's settings form, which is how the Settings and Plugins pages read and
+ * update them without restarting the plugin — so the loader hands them over as
+ * live references ({@link LiveConfigField}) rather than plain values.
  */
-export interface RunningConfig extends Omit<Config, 'apiKeyEnv'> {
+export interface RunningConfig extends Omit<Config, 'apiKeyEnv' | 'baseURL' | 'maxRenderedContentChars'> {
   apiKeyEnv?: string | LiveConfigField<string>
+  baseURL?: string | LiveConfigField<string>
+  maxRenderedContentChars?: number | LiveConfigField<number>
 }
 
 /** Fully validated configuration consumed by the plugin runtime. */
@@ -147,29 +150,23 @@ export interface ResolvedConfig {
 // first parameter is what the schema accepts, the second what it emits
 // (`Schema<S, T, Mode>`, whose call signature is `(data?: S) => SchemaOutput<T, Mode>`).
 // So this pins the schema to accepting what a configuration layer states and
-// emitting what `apply` receives. The order is not assumed, it is forced: a
-// volatile field's output is `Volatile<string>`, which is assignable to
-// `RunningConfig.apiKeyEnv` but not to `Config.apiKeyEnv`, so a reversed binding
-// would not compile at all. The pin bites in the other direction too — dropping
-// the live-reference union from `RunningConfig` (or adding a field the schema
-// does not emit) is a type error.
+// emitting what `apply` receives.
 export const Config: z<Config, RunningConfig> = z.object({
   apiKeyEnv: z.string().role('credential-ref').default(DEFAULT_API_KEY_ENV).volatile(),
-  baseURL: z.string(),
-  maxRenderedContentChars: z.number().step(1).min(1).default(DEFAULT_MAX_RENDERED_CONTENT_CHARS),
+  baseURL: z.string().default(ANYSEARCH_DEFAULT_BASE_URL).volatile(),
+  maxRenderedContentChars: z.number().step(1).min(1).default(DEFAULT_MAX_RENDERED_CONTENT_CHARS).volatile(),
 })
 
 /**
- * Read the credential-reference field. The loader hands a volatile field over as
- * a live reference, whose value a settings write can change between operations;
- * a plain string (a direct caller, a configuration layer read outside the loader)
- * passes through. Deliberately not generic: the structural read is sound for
- * this one field, and the schema rejects every other type before `apply` sees it.
- * `null` is tolerated for untyped callers even though the schema never emits it.
+ * Read a volatile or plain configuration field. The loader hands volatile fields
+ * over as live references whose value a settings write can change between
+ * operations; plain values (unit tests, direct callers) pass through.
  */
-function liveValue(field: string | LiveConfigField<string> | null | undefined): string | undefined {
+function liveValue<T>(field: T | LiveConfigField<T> | null | undefined): T | undefined {
   if (field === undefined || field === null) return undefined
-  return typeof field === 'string' ? field : field.get()
+  return typeof field === 'object' && typeof (field as Partial<LiveConfigField<T>>).get === 'function'
+    ? (field as LiveConfigField<T>).get()
+    : field as T
 }
 
 /**
@@ -183,6 +180,21 @@ export function credentialReferenceOf(config: RunningConfig): string {
   return named.length > 0 ? named : DEFAULT_API_KEY_ENV
 }
 
+/** Read the current API base URL, falling back to the public default when unset. */
+export function baseURLOf(config: RunningConfig): string {
+  const raw = liveValue(config.baseURL)
+  if (raw === undefined) return ANYSEARCH_DEFAULT_BASE_URL
+  const trimmed = raw.trim()
+  return trimmed.length > 0 ? trimmed : ANYSEARCH_DEFAULT_BASE_URL
+}
+
+/** Read the current rendered-content character budget, falling back to the default when unset or invalid. */
+export function maxRenderedContentCharsOf(config: RunningConfig): number {
+  const value = liveValue(config.maxRenderedContentChars)
+  if (value !== undefined && Number.isSafeInteger(value) && value >= 1) return value
+  return DEFAULT_MAX_RENDERED_CONTENT_CHARS
+}
+
 /** Resolve defaults and reject self-contained configuration errors before registration. */
 export function resolveConfig(config: RunningConfig): ResolvedConfig {
   // A blank or whitespace-only reference is not a name the provider could
@@ -190,7 +202,8 @@ export function resolveConfig(config: RunningConfig): ResolvedConfig {
   // does too — otherwise the GUI would manage the default while every search threw.
   const apiKeyEnv = credentialReferenceOf(config)
 
-  const baseURL = (config.baseURL ?? ANYSEARCH_DEFAULT_BASE_URL).trim()
+  const rawBaseURL = liveValue(config.baseURL)
+  const baseURL = (rawBaseURL ?? ANYSEARCH_DEFAULT_BASE_URL).trim()
   let parsedURL: URL
   try {
     parsedURL = new URL(baseURL)
@@ -204,7 +217,7 @@ export function resolveConfig(config: RunningConfig): ResolvedConfig {
     throw new Error('baseURL must not contain credentials')
   }
 
-  const maxRenderedContentChars = config.maxRenderedContentChars ?? DEFAULT_MAX_RENDERED_CONTENT_CHARS
+  const maxRenderedContentChars = liveValue(config.maxRenderedContentChars) ?? DEFAULT_MAX_RENDERED_CONTENT_CHARS
   if (!Number.isSafeInteger(maxRenderedContentChars) || maxRenderedContentChars < 1) {
     throw new Error('maxRenderedContentChars must be a positive integer')
   }
@@ -213,22 +226,32 @@ export function resolveConfig(config: RunningConfig): ResolvedConfig {
 
 /** Register the AnySearch Provider and advanced tools with their owning services. */
 export function apply(ctx: Context, config: RunningConfig): void {
-  // `apiKeyEnv` is volatile: the loader hands it over as a live reference whose
-  // value a settings write can change. The credential plane is therefore read
-  // per operation, and in ONE step: the reference travels with the key it was
-  // read under, so a re-point that lands mid-request cannot attribute a key to
-  // the wrong reference or validate it against a value that never applied. The
-  // two non-volatile fields are fixed at activation, as before.
+  // All three config fields are volatile: read per operation so settings edits
+  // apply immediately without restarting the plugin.
   const resolved = resolveConfig(config)
   const client = new AnySearchClient({
     resolveCredential: async () => {
       const reference = credentialReferenceOf(config)
       return { key: (await ctx.credentials.resolve(credentialRef(reference)))?.value, reference }
     },
+    resolveBaseURL: () => baseURLOf(config),
     baseURL: resolved.baseURL,
   })
-  // Read-only projection for the Settings page. It shares the same client, so
-  // the snapshot describes what the Provider itself would decide next.
+  // Immediate 0-second recovery: when the Host credential provider notifies that
+  // the referenced secret changed (via UI Save/Clear, CLI, or file reload), clear
+  // any active 401/403 cooldown and advance the credential epoch right away.
+  const eventBus = ctx as unknown as {
+    on?: (event: string, listener: (ref: string) => void) => () => void
+  }
+  if (typeof eventBus.on === 'function') {
+    eventBus.on('credentials/reference-updated', (ref: string) => {
+      if (ref === credentialReferenceOf(config)) {
+        client.invalidateCredential()
+      }
+    })
+  }
+  // Host Remote for the Settings/Plugins UI: read-only status snapshot + explicit
+  // user-triggered connectivity/credential verification.
   void new AnySearchStatusService(ctx, client)
   ctx.web.registerSearchProvider(new AnySearchProvider(client))
   ctx.web.registerFetchProvider(new AnySearchFetchProvider(client))
@@ -236,12 +259,9 @@ export function apply(ctx: Context, config: RunningConfig): void {
     registerFallbackFetch(ctx)
   }
   registerCapabilitiesTool(ctx, client)
-  registerBatchSearchTool(ctx, client, resolved.maxRenderedContentChars)
-  registerAdvancedSearchTool(
-    ctx,
-    client,
-    resolved.maxRenderedContentChars,
-  )
+  const readBudget = (): number => maxRenderedContentCharsOf(config)
+  registerBatchSearchTool(ctx, client, readBudget)
+  registerAdvancedSearchTool(ctx, client, readBudget)
 }
 
 /**
@@ -250,7 +270,8 @@ export function apply(ctx: Context, config: RunningConfig): void {
  * Newer `@deepseek-ai/dsh-tool-web` releases attach the tool per Agent and
  * read `ctx.agents` while subscribing their readiness listeners, so their
  * helper must run under a context that injects the Agents service. Older
- * releases never touch it and are called directly.
+ * releases never touch it and are called directly. A signature mismatch is
+ * contained so core search and advanced tools keep running.
  */
 function registerFallbackFetch(ctx: Context): void {
   const register = (context: Context): void => {
@@ -258,7 +279,12 @@ function registerFallbackFetch(ctx: Context): void {
     // own web_fetch, and it re-runs when Agents changes; a second registration
     // would be rejected as a conflicting tool, so recheck right before adding.
     if (context.tools.get('web_fetch') !== undefined) return
-    applyWebFetchTool(context, DEFAULT_WEB_TOOL_TIMEOUT_MS, DEFAULT_FETCH_MAX_OUTPUT_CHARS)
+    try {
+      applyWebFetchTool(context, DEFAULT_WEB_TOOL_TIMEOUT_MS, DEFAULT_FETCH_MAX_OUTPUT_CHARS)
+    } catch (error: unknown) {
+      const logger = (context as unknown as { logger?: { warn?: (...args: unknown[]) => void } }).logger
+      logger?.warn?.('anysearch-dsh: fallback web_fetch registration skipped due to host mismatch:', error)
+    }
   }
   if (Array.isArray(TOOL_WEB_INJECT) && TOOL_WEB_INJECT.includes('agents')) {
     ctx.inject(['agents'], register)

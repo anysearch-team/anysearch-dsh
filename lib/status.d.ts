@@ -1,13 +1,17 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
-import type { AnySearchClient, AnySearchClientStatus } from './client.ts';
-/** Read-only runtime status served to the Settings page. */
+import type { AnySearchClient, AnySearchClientStatus, AnySearchVerifyResult } from './client.ts';
+/** Read-only runtime status served to the Settings and Plugins pages. */
 export interface AnySearchStatusSnapshot {
     /** Whether the client can currently serve a request. */
     available: boolean;
-    /** Why the client is in a credential cooldown, if it is. */
+    /** Why the client is in a credential cooldown or unusable, if it is. */
     unavailableReason?: string;
-    /** Last upstream failure retained for diagnostics. */
+    /** Epoch milliseconds when the active credential cooldown expires, if cooling down. */
+    unavailableUntil?: number;
+    /** Current configured API base URL (safe metadata, never contains credentials). */
+    baseURL?: string;
+    /** Last upstream or transport failure retained for diagnostics. */
     lastFailure?: AnySearchClientStatus;
     /** Epoch milliseconds when this snapshot was read. */
     checkedAt: number;
@@ -16,21 +20,25 @@ export interface AnySearchStatusSnapshot {
 export interface AnySearchStatusReader {
     available(): boolean;
     unavailable(): string | undefined;
+    unavailableUntilEpoch?(): number | undefined;
+    baseURL?(): string;
     lastFailure(): AnySearchClientStatus | undefined;
 }
 /** Build one read-only availability snapshot without issuing a request. */
 export declare function statusSnapshotOf(client: AnySearchStatusReader, now?: number): AnySearchStatusSnapshot;
 /**
- * Read-only Remote over the shared AnySearch client.
+ * Host Remote over the shared AnySearch client.
  *
- * This is a projection, not a probe: it issues no HTTP request and never
- * resolves a credential. The Settings page has no access to the Host client,
- * so this service is the smallest host→client channel for displaying the
- * availability state that the Provider already computes.
+ * - `status()` is a pure read-only projection: it issues no HTTP request and
+ *   never resolves a credential.
+ * - `verify()` is an explicit, user-triggered connectivity and credential probe
+ *   (`GET /v1/domains`), never invoked automatically.
  */
 export declare class AnySearchStatusService extends TypertRemoteService {
     private readonly client;
     constructor(ctx: Context, client: AnySearchClient);
-    /** Snapshot the current availability and last upstream failure. */
+    /** Snapshot the current availability, cooldown expiry, and last failure. */
     status(): AnySearchStatusSnapshot;
+    /** Probe connectivity and credential validity against `GET /v1/domains`. */
+    verify(): Promise<AnySearchVerifyResult>;
 }

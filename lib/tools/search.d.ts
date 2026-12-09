@@ -25,7 +25,7 @@ export declare function formatAdvancedSearchOutput(result: AnySearchSearchRespon
     renderedContentTruncated: boolean;
 }, includeContent: boolean, maxRenderedContentChars: number): string;
 /** Register full AnySearch search on the Harness tool registry. */
-export declare function registerAdvancedSearchTool(ctx: Context, client: AnySearchClient, maxRenderedContentChars: number): void;
+export declare function registerAdvancedSearchTool(ctx: Context, client: AnySearchClient, maxRenderedContentChars: number | (() => number)): void;
 /** Retain cleaned page content on request and always retain URL-less structured data. */
 export declare function canonicalSearchResults(results: AnySearchSearchResponse['results'], includeContent: boolean): AnySearchSearchResponse['results'];
 export declare function renderableContentCharacters(results: AnySearchSearchResponse['results'], includeContent: boolean): number;

@@ -62,7 +62,7 @@ Sign up or sign in at [anysearch.com](https://anysearch.com), then visit [API Ke
 ANYSEARCH_API_KEY: "as_sk_your_key"
 ```
 
-The plugin resolves the managed credential for every operation, so credential rotation reaches the next request without restarting DSH. A value in the managed credentials file takes precedence over `ANYSEARCH_API_KEY` from the launch environment; the environment is only a fallback when the file stores no value. A rejected credential (HTTP 401/403) pauses calls for a short cooldown — 30 seconds by default, or the server's `retry-after` up to 5 minutes — and then probes again; quota exhaustion (HTTP 402) does not pause the provider.
+The plugin resolves the managed credential for every operation, so credential rotation reaches the next request without restarting DSH. A value in the managed credentials file takes precedence over `ANYSEARCH_API_KEY` from the launch environment; the environment is only a fallback when the file stores no value. A rejected credential (HTTP 401/403) pauses calls for a short cooldown — 30 seconds by default, or the server's `retry-after` up to 5 minutes — and then probes again, while updating the managed credential clears the cooldown immediately (0-second wait); quota exhaustion (HTTP 402) does not pause the provider.
 
 Inspect the composed profile without exposing the credential value:
 

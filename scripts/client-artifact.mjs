@@ -1,38 +1,33 @@
-// Shared rules for the one Client (browser) artifact this package ships.
+// Shared rules for the Client (browser) artifact this package ships.
 //
-// `src/row-page.ts` is compiled by the same `tsc` run as the Host half, which is
-// what keeps the Client half type-checked. But a `.ts` file inside a
-// `"type": "module"` package is ALWAYS a module under `module: NodeNext`, even
-// when its source declares neither imports nor exports, so `tsc` appends the
-// `export {}` module marker to `lib/row-page.js`.
+// `src/client/index.tsx` and its sibling modules are bundled by `esbuild` into
+// `lib/row-page.js` (+ `lib/row-page.js.map`) wrapped as a classic script that
+// registers a lazy CJS factory with `globalThis.__ModuleLoader__.load({ id, factory })`.
 //
-// The browser module table evaluates a Client artifact as a CLASSIC script
-// (`window.__ModuleLoader__.load({ id, factory })`), where a top-level
-// `export {}` is a SyntaxError — the page would lose the whole artifact, and
-// with it the plugin row's Configure control.
-//
-// Two callers need this rule and must not drift apart:
-//   - `scripts/build-client.mjs` normalizes and strips the built artifact;
-//   - `scripts/check-dist.mjs` compares a fresh `tsc` build against the committed
-//     `lib/`: it strips only the REBUILT side and asserts the committed side is
-//     already marker-free, so a raw `tsc` output committed by hand fails instead
-//     of being quietly normalized into agreement.
-//
-// Line endings are normalized first: a Windows/`core.autocrlf` checkout hands the
-// artifact over as CRLF, where a marker regex written for LF silently misses and
-// the build then fails on its own syntax guard.
+// Because the browser module table evaluates a Client artifact as a CLASSIC script,
+// top-level `import` / `export` statements would be a SyntaxError. Both the build
+// step and `scripts/check-dist.mjs` enforce these invariants.
 
 /** Basename, inside `lib/`, of the Client artifact the browser loads. */
 export const CLIENT_ARTIFACT = 'row-page.js'
 
-/** Normalize line endings so every rule below matches one shape of text. */
+/** Basename, inside `lib/`, of the Client source map paired with the bundle. */
+export const CLIENT_SOURCEMAP = 'row-page.js.map'
+
+/** Client TypeScript entry point relative to repository root. */
+export const CLIENT_ENTRY = 'src/client/index.tsx'
+
+/** Package id under which the browser module loader registers the factory. */
+export const CLIENT_PACKAGE_ID = '@anysearch/anysearch-dsh'
+
+/** Normalize line endings so every rule matches across Windows and POSIX checkouts. */
 export function normalizeArtifact(text) {
   return text.replaceAll('\r\n', '\n')
 }
 
-/** Remove the module marker `tsc` appends to a module-shaped file, if present. */
-export function stripModuleMarker(text) {
-  return text.replace(/\nexport \{\};\n/, '\n')
+/** Remove comments so code-level assertions cannot be satisfied by prose. */
+export function withoutComments(text) {
+  return text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
 }
 
 /** The first top-level `import`/`export` statement, or `undefined` when the script has none. */
@@ -41,11 +36,8 @@ export function moduleSyntax(text) {
 }
 
 /**
- * Whether comment-free code still performs the classic-script registration: the
- * `__ModuleLoader__` lookup followed by a `.load({ … })` call on it. Both halves
- * are required. Checking either one alone is a gate that cannot fail — the
- * lookup survives when the registration is deleted, and `.load(` alone could be
- * any other object's method.
+ * Whether comment-free code performs the classic-script registration:
+ * a `__ModuleLoader__` lookup followed by a `.load({ … })` call on it.
  */
 export function registersModuleLoader(code) {
   return /__ModuleLoader__[\s\S]*?\.load\s*\(\s*\{/.test(code)
