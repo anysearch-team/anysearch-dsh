@@ -1,23 +1,33 @@
 # DSH compatibility
 
-This plugin allows new DSH versions by default through wildcard (`*`) DSH peer
-dependencies. The matrix below records tested releases, not an installation
+This plugin allows new DSH and Cordis versions by default through wildcard (`*`)
+peer dependencies. The matrix below records tested releases, not an installation
 allowlist. Untested releases are allowed but are not verified compatible.
-These changes target plugin `0.1.8`. The npm release `0.1.7` still uses
-explicit DSH peer ranges and does not include this change.
+This source tree is plugin `0.1.9`, which adds the Client half: the API-key row
+page and the native-provider card. The Client half needs the browser-side
+slots/services that arrive through DSH `0.1.7-alpha.1`: `ctx.configForms` and
+`plugins.detail.section` (with `plugins.row.config` from `0.1.6-alpha.2`).
+Earlier matrix entries validate Host/tools, not the browser UI; the Client-half
+gate was run on `0.2.1-rc.4`. The optional runtime-status card additionally uses
+a Typert Remote (`./typert` + `ctx.remote.$mount`); when that seam is absent the
+card is hidden and the credential/provider UI still works.
 
-As checked on 2026-10-08, the DSH npm `latest` and `next` tags point to
-`0.2.0-rc.2`; `alpha` points to `0.2.1-alpha.1`.
+The tested matrix tracks the DSH tags on
+[GitHub](https://github.com/deepseek-ai/deepseek-harness/tags). As checked on
+2026-12-07, npm's `latest` and `next` tags point to `0.2.2-rc.5`; `alpha` points
+to `0.2.3-alpha.4`. The matrix includes `0.2.1-rc.4`, which passed the Client-half
+gate, and `0.2.3-alpha.3`, which exercises the Agent-scoped `web_fetch` fallback.
+Newer releases are allowed but not verified compatible.
 Sources: [npm metadata](https://registry.npmjs.org/@deepseek-ai/dsh),
 [upstream releases](https://github.com/deepseek-ai/deepseek-harness/releases).
 
 The DSH launcher checks DSH peer ranges before importing a plugin or its bundle.
-The published `0.2.0-rc.2` and `0.2.1-alpha.1` launchers include prereleases in
-that check, so `*` accepts stable, alpha, and rc versions without a version
-exemption. Future DSH releases do not require a manifest update solely for their
-version number, provided this upstream check remains unchanged. Independently
-versioned Cordis retains its own range; development dependencies stay pinned.
-Actual API changes can still require a plugin fix.
+The published launchers include prereleases in that check, so `*` accepts stable,
+alpha, and rc versions without a version exemption. Cordis is also declared as
+`*`: it is supplied by the host, and the tested matrix below is evidence rather
+than an installation allowlist. Future DSH or Cordis releases do not require a
+manifest update solely for their version number. Actual API changes can still
+require a plugin fix; report them in issues.
 
 ## Tested release matrix
 
@@ -32,9 +42,10 @@ Actual API changes can still require a plugin fix.
 | 0.1.6 | alpha.1, alpha.2 |
 | 0.1.7 | alpha.1, alpha.2, rc.1, rc.2 |
 | 0.2.0 | rc.1, rc.2 |
-| 0.2.1 | alpha.1 |
+| 0.2.1 | alpha.1, rc.1, rc.2, rc.3, rc.4 |
+| 0.2.3 | alpha.3 |
 
-The two earlier releases, `0.0.1-rc.1` and `0.0.1-rc.2`, cannot currently be
+The two earliest releases, `0.0.1-rc.1` and `0.0.1-rc.2`, cannot currently be
 installed with their complete published peer dependency graphs. Their
 `dsh-agent` and `dsh-session` packages require `@deepseek-ai/dsh-type-meta`,
 whose npm registry endpoint returns HTTP 404. They are not claimed as verified
@@ -75,7 +86,7 @@ pnpm run test:compat
 # Select particular releases:
 pnpm run test:compat 0.1.0-rc.6 0.2.0-rc.2 0.2.1-alpha.1
 
-# Check the current registry catalog, excluding the two documented unavailable releases:
+# Check the current registry catalog, excluding the documented unavailable releases:
 pnpm run test:compat --published
 
 # Audit all historical releases, including the two expected installation failures:

@@ -12,6 +12,7 @@ import WebRuntime from '@deepseek-ai/dsh-web'
 import {
   ANYSEARCH_BATCH_SEARCH_TOOL_NAME,
   ANYSEARCH_PROVIDER_ID,
+  ANYSEARCH_SIGNUP_URL,
 } from '../src/index.ts'
 import * as anySearchPlugin from '../src/index.ts'
 
@@ -154,6 +155,36 @@ describe('anysearch_batch_search', () => {
     expect(result.content).toEqual(expect.arrayContaining([
       expect.objectContaining({ type: 'text', text: expect.stringContaining('1 succeeded, 1 failed') }),
     ]))
+    await fiber.dispose()
+  })
+
+  it('reports anonymous quota exhaustion with the registration path', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({
+      code: -1,
+      message: 'daily_free_quota_exhausted',
+      request_id: 'req_quota',
+      error_code: 'daily_free_quota_exhausted',
+      data: null,
+    }, { status: 402 })))
+    const { fiber, call } = await mount()
+
+    const result = await call({ items: [{ query: 'quota' }] })
+
+    expect(result.isError).toBe(false)
+    expect(result.value).toMatchObject({
+      summary: { total: 1, succeeded: 0, failed: 1 },
+      items: [{
+        index: 0,
+        query: 'quota',
+        ok: false,
+        error: {
+          httpStatus: 402,
+          requestId: 'req_quota',
+        },
+      }],
+    })
+    expect((result.value as { items: Array<{ error: { message: string } }> }).items[0]?.error.message)
+      .toContain(ANYSEARCH_SIGNUP_URL)
     await fiber.dispose()
   })
 

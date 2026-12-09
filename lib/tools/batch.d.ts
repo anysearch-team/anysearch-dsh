@@ -63,5 +63,5 @@ export declare function formatBatchSearchOutput(args: {
 /** Execute validated items concurrently while preserving independent failures and input order. */
 export declare function executeBatchSearch(client: AnySearchClient, parsed: AnySearchBatchItem[], signal: AbortSignal, maxRenderedContentChars: number): Promise<AnySearchBatchOutput>;
 /** Register bounded client-side batch search on the Harness tool registry. */
-export declare function registerBatchSearchTool(ctx: Context, client: AnySearchClient, maxRenderedContentChars: number): void;
+export declare function registerBatchSearchTool(ctx: Context, client: AnySearchClient, maxRenderedContentChars: number | (() => number)): void;
 export {};

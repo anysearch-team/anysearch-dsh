@@ -272,8 +272,11 @@ function hasSourceURL(result: AnySearchResult): result is AnySearchResult & { ur
 export function registerBatchSearchTool(
   ctx: Context,
   client: AnySearchClient,
-  maxRenderedContentChars: number,
+  maxRenderedContentChars: number | (() => number),
 ): void {
+  const readBudget = typeof maxRenderedContentChars === 'function'
+    ? maxRenderedContentChars
+    : () => maxRenderedContentChars
   ctx.tools.register(defineTool({
     name: ANYSEARCH_BATCH_SEARCH_TOOL_NAME,
     timeoutMs: ANYSEARCH_TOOL_TIMEOUT_MS,
@@ -290,13 +293,13 @@ export function registerBatchSearchTool(
       schema: outputSchema,
       render: (args, value) => [{
         type: 'text',
-        text: formatBatchSearchOutput(args, value, maxRenderedContentChars),
+        text: formatBatchSearchOutput(args, value, readBudget()),
       }],
     },
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       const parsed = parseBatchSearchItems(args.items)
-      return executeBatchSearch(client, parsed, exec.signal, maxRenderedContentChars)
+      return executeBatchSearch(client, parsed, exec.signal, readBudget())
     },
     presentCall: (args): GenericCallView => ({
       card: 'generic',

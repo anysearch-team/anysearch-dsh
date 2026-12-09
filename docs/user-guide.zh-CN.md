@@ -4,7 +4,7 @@
 
 适用范围：当前源码；DSH 版本矩阵和 npm 发布状态见[兼容性说明](dsh-compatibility.md)。
 
-最后核对：2026-08-17
+最后核对：2026-10-28
 
 ## 这是什么
 
@@ -82,9 +82,9 @@ Windows 默认对应：
 C:\Users\<用户名>\.dsh\.credentials.yaml
 ```
 
-插件配置只保存引用名 `ANYSEARCH_API_KEY`，不会保存真实 Key。每次操作会重新解析一次引用，因此修改受管凭据文件后，下一次调用即可使用新 Key。
+插件配置只保存引用名 `ANYSEARCH_API_KEY`，不会保存真实 Key。每次操作会重新解析一次引用，因此修改受管凭据文件后，下一次调用即可使用新 Key；如果旧 Key 刚被拒绝（HTTP 401/403），最多需要等一个冷却窗口（默认 30 秒，按 `retry-after` 最多 5 分钟）。
 
-也可以通过启动环境变量提供 Key。环境变量优先级高于受管凭据文件，修改后需要重启当前 DSH 进程。
+也可以通过启动环境变量提供 Key。受管凭据文件中的值优先于环境变量；只有文件里没有该引用时，环境变量才会生效。修改环境变量后需要重启当前 DSH 进程。
 
 Linux 或 macOS：
 
@@ -102,7 +102,7 @@ npx -y @deepseek-ai/dsh --profile web --dump-config
 npx -y @deepseek-ai/dsh --profile web
 ```
 
-DSH 的标准本地凭据 Provider 按以下顺序解析同名引用：启动环境、`$DSH_HOME/.credentials.yaml`、当前调用目录的 `.env`、`$DSH_HOME/.env`。`--dump-config` 用来确认插件和 Provider 已进入最终配置，其中只应出现 `apiKeyEnv: ANYSEARCH_API_KEY`，不应出现真实 Key。请不要把真实 API Key 写入 Git 仓库、截图、日志或问题报告。
+DSH 的标准本地凭据 Provider 按以下顺序解析同名引用：`$DSH_HOME/.credentials.yaml`、启动环境、当前调用目录的 `.env`、`$DSH_HOME/.env`。`--dump-config` 用来确认插件和 Provider 已进入最终配置，其中只应出现 `apiKeyEnv: ANYSEARCH_API_KEY`，不应出现真实 Key。请不要把真实 API Key 写入 Git 仓库、截图、日志或问题报告。
 
 如果不设置 `ANYSEARCH_API_KEY`，直接启动即可：
 
@@ -110,9 +110,9 @@ DSH 的标准本地凭据 Provider 按以下顺序解析同名引用：启动环
 npx -y @deepseek-ai/dsh --profile web
 ```
 
-匿名请求受共享免费额度和更低限流约束。
+匿名访问是试用额度，不会自动创建账号。额度耗尽后，插件会返回带注册链接的可操作错误；注册并配置 API Key 后即可继续使用。
 
-当前 DSH Web 设置页不会自动为第三方 Provider 生成 AnySearch Key 输入框，因此请使用受管凭据文件或环境变量。插件需要 profile 提供标准 `credentials` 服务；官方 base profile 已包含该服务。
+在 DSH 的 **插件 → `@anysearch/anysearch-dsh` → `web-search-anysearch` → 配置**（或 **设置 → AnySearch**）里可以直接写入 Key：该页把 Key 写进受管凭据文件（不写配置文件），引用名取自该行自己的 `apiKeyEnv`（默认 `ANYSEARCH_API_KEY`），改引用它会跟着走。也可以改用受管凭据文件或环境变量。如果 Key 来自环境变量，页面会标明来源并隐藏清除按钮，需要删除对应环境变量，或保存一个新 Key 覆盖。插件需要 profile 提供标准 `credentials` 服务；官方 base profile 已包含该服务。
 
 ## 开始使用
 
@@ -162,7 +162,9 @@ anysearch_batch_search
 
 ## 如何确认请求正在使用 AnySearch
 
-先检查最终配置：
+最直接的方式是打开 **插件 → `@anysearch/anysearch-dsh`**，进入该插件的详情页：其中的「原生搜索源」卡片会显示原生 `web_search` 和 `web_fetch` 当前解析到的 provider，并标明这个值来自 bundle 默认还是本 profile 的补丁覆盖。卡片右侧提供一个按钮，可以在 AnySearch 和原生 Search API 组合之间双向切换；这两个字段是 volatile，切换后下一次搜索即生效，无需重启。
+
+命令行下也可以直接检查最终配置：
 
 ```bash
 npx -y @deepseek-ai/dsh --profile web --dump-config
@@ -232,11 +234,11 @@ AnySearch 搜索响应可能包含标题、URL、摘要和清洗正文。当前 
 
 ### 不配置 API Key 能用吗？
 
-可以。插件会省略 `Authorization` 请求头并使用匿名额度。匿名额度耗尽或触发限流后，需要稍后重试或配置 API Key。
+可以。插件会省略 `Authorization` 请求头并使用匿名额度。匿名额度是试用额度：耗尽后插件会返回注册链接，不会自动创建账号；在 https://anysearch.com 注册并配置 API Key 后可继续使用。触发限流时按响应中的 `retry-after` 稍后重试。
 
 ### 修改 Key 后需要重启吗？
 
-修改 `.credentials.yaml` 不需要重启，下一次搜索会重新解析并使用新值。修改启动环境变量需要重启 DSH 进程，因为运行中的进程不会重新读取父进程环境。
+修改 `.credentials.yaml` 或在 **设置 → AnySearch** 保存 Key 不需要重启，下一次搜索会重新解析并使用新值；若此前因旧 Key 被拒（HTTP 401/403）处于冷却期，受管凭据更新后会立刻清除冷却（0 秒恢复），也可以直接点击页面上的「测试连接」验证连通性与鉴权。若未更新凭据，冷却默认 30 秒后自动半开探测（服务端给出 `retry-after` 时最多 5 分钟）。修改启动环境变量需要重启 DSH 进程，因为运行中的进程不会重新读取父进程环境。
 
 ### 为什么 `--dump-config` 看不到真实 Key？
 
@@ -269,14 +271,14 @@ AnySearch 搜索响应可能包含标题、URL、摘要和清洗正文。当前 
 1. `baseURL` 是否正确；
 2. 当前网络能否访问 `api.anysearch.com`；
 3. API Key 是否有效、禁用或过期；
-4. 是否已用完匿名或账号额度；
+4. 是否已用完匿名或账号额度；匿名额度耗尽后需要注册账号或配置 API Key，不会自动创建账号；
 5. AnySearch 服务是否返回了 429 或 5xx。
 
 报告问题时请提供错误消息和发生时间，不要提供真实 API Key。
 
 ## 功能边界
 
-网页正文提取通过 Harness 原生 `web_fetch` 提供。API Key 请通过 DSH 管理的凭据文件或环境变量配置；可用功能和调用方式以本仓库发布版本及 AnySearch 公开 API 文档为准。
+网页正文提取通过 Harness 原生 `web_fetch` 提供。API Key 可以在插件行页面直接写入（写入 DSH 受管凭据文件，不写配置文件），也可以改用受管凭据文件或启动环境变量；可用功能和调用方式以本仓库发布版本及 AnySearch 公开 API 文档为准。
 
 ## 相关链接
 

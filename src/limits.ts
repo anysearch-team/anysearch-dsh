@@ -9,3 +9,13 @@ export const MAX_CANONICAL_CONTENT_CHARS = 200_000
 
 /** Maximum upstream-controlled error detail retained in one failure message. */
 export const MAX_UPSTREAM_ERROR_CHARS = 2_000
+
+/**
+ * Cooldown after a credential-level failure (HTTP 401/403) before the next
+ * probe. Long enough to stop a broken key from being retried on every call,
+ * short enough that a rotated credential recovers without a restart.
+ */
+export const ANYSEARCH_AUTH_COOLDOWN_MS = 30_000
+
+/** Upper bound for a server-provided `retry-after` credential cooldown. */
+export const ANYSEARCH_AUTH_MAX_COOLDOWN_MS = 5 * 60_000
