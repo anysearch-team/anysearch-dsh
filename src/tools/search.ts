@@ -154,7 +154,7 @@ export function registerAdvancedSearchTool(
   const readBudget = typeof maxRenderedContentChars === 'function'
     ? maxRenderedContentChars
     : () => maxRenderedContentChars
-  ctx.tools.register(defineTool({
+  ctx.tools.register(Object.assign(defineTool({
     name: ANYSEARCH_SEARCH_TOOL_NAME,
     timeoutMs: ANYSEARCH_TOOL_TIMEOUT_MS,
     description: 'Run an AnySearch vertical or metadata-preserving search. Use web_search for ordinary queries. Call anysearch_capabilities before supplying tag or params.',
@@ -197,7 +197,7 @@ export function registerAdvancedSearchTool(
     },
     presentCall: presentSearchCall,
     presentResult: (args, result) => presentSearchResult(args, result),
-  }))
+  }), { host: 'independent' as const }))
 }
 
 /** Retain cleaned page content on request and always retain URL-less structured data. */

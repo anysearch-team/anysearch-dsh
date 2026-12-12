@@ -232,6 +232,15 @@ describe('AnySearchProvider requests', () => {
     expect(provider({ ...options, baseURL: 'not a URL' }).available()).toBe(false)
     expect(provider({ ...options, baseURL: 'file:///tmp/api' }).available()).toBe(false)
   })
+
+  it('exposes picker title and bilingual description for DSH 0.3+', () => {
+    const searchProvider = provider()
+    expect(searchProvider.title).toBe('AnySearch')
+    expect(typeof searchProvider.description.en).toBe('string')
+    expect(searchProvider.description.en.length).toBeGreaterThan(0)
+    expect(typeof searchProvider.description.zh).toBe('string')
+    expect(searchProvider.description.zh.length).toBeGreaterThan(0)
+  })
 })
 
 describe('AnySearchProvider failures', () => {
@@ -638,6 +647,28 @@ describe('AnySearch availability integration', () => {
       'https://second.anysearch.test/v1/search',
     ])
 
+    await fiber.dispose()
+  })
+
+  it('still activates providers and tools when ctx.tools.get throws TOOL_REGISTRY_UNAVAILABLE', async () => {
+    const ctx = await createWebContext()
+    const originalGet = ctx.tools.get.bind(ctx.tools)
+    vi.spyOn(ctx.tools, 'get').mockImplementation((name: string) => {
+      if (name === 'web_fetch') {
+        throw Object.assign(new Error('The selected tool registry is unavailable.'), {
+          code: 'TOOL_REGISTRY_UNAVAILABLE',
+        })
+      }
+      return originalGet(name)
+    })
+
+    const fiber = await ctx.plugin(anySearchPlugin, { baseURL: 'https://api.anysearch.test' })
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect(originalGet('anysearch_search')).toBeDefined()
+    expect(originalGet('anysearch_batch_search')).toBeDefined()
+    expect(originalGet('anysearch_capabilities')).toBeDefined()
+    expect(originalGet('web_fetch')).toBeDefined()
     await fiber.dispose()
   })
 })

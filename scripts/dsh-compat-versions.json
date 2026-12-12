@@ -32,7 +32,8 @@
     "0.2.1-rc.2",
     "0.2.1-rc.3",
     "0.2.1-rc.4",
-    "0.2.3-alpha.3"
+    "0.2.3-alpha.3",
+    "0.3.0-rc.1"
   ],
   "unavailable": {
     "0.0.1-rc.1": "Published dependency graph requires @deepseek-ai/dsh-type-meta, which returns npm HTTP 404.",

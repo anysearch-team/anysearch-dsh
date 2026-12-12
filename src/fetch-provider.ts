@@ -29,6 +29,11 @@ export function mapAnySearchExtractResponse(response: AnySearchExtractResponse):
 /** Fetch provider backed by the AnySearch Extract HTTP API. */
 export class AnySearchFetchProvider implements WebFetchProvider {
   readonly id = ANYSEARCH_FETCH_PROVIDER_ID
+  readonly title = 'AnySearch'
+  readonly description = Object.freeze({
+    en: 'Cleaned Markdown page extraction via AnySearch Extract, including JavaScript-rendered pages. Works anonymously with limited free quota or with an AnySearch API key.',
+    zh: '通过 AnySearch Extract 提取清洗后的 Markdown 网页正文，支持动态渲染页面。支持免 Key 限额试用，配置 API Key 可解锁更高配额。',
+  })
 
   constructor(private readonly client: AnySearchClient) {}
 

@@ -121,7 +121,7 @@ export function formatSubDomains(result: AnySearchSubDomainsResponse): string {
 
 /** Register dynamic capability discovery on the Harness tool registry. */
 export function registerCapabilitiesTool(ctx: Context, client: AnySearchClient): void {
-  ctx.tools.register(defineTool({
+  ctx.tools.register(Object.assign(defineTool({
     name: ANYSEARCH_CAPABILITIES_TOOL_NAME,
     timeoutMs: ANYSEARCH_TOOL_TIMEOUT_MS,
     description: 'Discover current AnySearch domains, vertical tags, and parameter definitions. Call without domains for the top-level catalog, then with up to five selected domains before using a vertical tag.',
@@ -179,5 +179,5 @@ export function registerCapabilitiesTool(ctx: Context, client: AnySearchClient):
       kind: 'search',
       rawInput: args.domains?.join(', ') ?? 'all domains',
     }),
-  }))
+  }), { host: 'independent' as const }))
 }
