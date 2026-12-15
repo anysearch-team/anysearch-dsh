@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.2.0 — 2026-12-15
+
+### Added
+
+- Declared `host: 'independent'` on `anysearch_capabilities`, `anysearch_search`,
+  and `anysearch_batch_search` so the advanced tools run cleanly across DSH
+  0.3.0+ remote execution hosts.
+- Added `title` and localized `description` (`en`/`zh`) to `AnySearchProvider`
+  and `AnySearchFetchProvider` for DSH 0.3.0's Web Search & Fetch provider
+  picker.
+- Extended compatibility and installation verification to DSH `0.3.0-rc.1` and
+  `0.3.0-rc.2`.
+
+### Fixed
+
+- Guarded startup `ctx.tools.get('web_fetch')` probes against
+  `TOOL_REGISTRY_UNAVAILABLE` when no root tool registry is selected yet.
+- Wrapped optional `AnySearchStatusService` (`typert-protocol`) initialization
+  in `try/catch` so host protocol mismatches degrade gracefully without
+  blocking core search/fetch registration.
+
 ## 0.1.9 — 2026-12-09
 
 ### Changed
