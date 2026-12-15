@@ -146,6 +146,79 @@ export interface ConfigFormsService {
   get(entryId: string): ConfigFormController
 }
 
+/** One published version entry returned by `remote.pluginManager.listVersions`. */
+export interface PluginManagerVersionEntry {
+  readonly version: string
+  readonly publishedAt?: string | undefined
+  readonly tags?: readonly string[] | undefined
+  readonly prerelease?: boolean | undefined
+  readonly deprecated?: string | undefined
+  readonly bundle?: boolean | undefined
+  readonly incompatible?: unknown
+}
+
+/** Response payload of `remote.pluginManager.listVersions`. */
+export type PluginManagerVersionList =
+  | {
+      readonly status: 'listed'
+      readonly installed: string
+      readonly registry?: unknown
+      readonly versions: readonly PluginManagerVersionEntry[]
+    }
+  | {
+      readonly status: 'refused'
+      readonly problem: 'not-updatable' | 'not-found' | 'network' | 'unknown' | string
+      readonly reason?: string | undefined
+    }
+
+/** Response payload of `remote.pluginManager.updateBundle`. */
+export interface PluginManagerUpdateResult {
+  readonly from: string
+  readonly to: string
+  readonly step?: 'check' | 'remove' | 'install' | undefined
+  readonly result: {
+    readonly changed: boolean
+    readonly application: 'applied' | 'restart-required' | 'overridden' | 'failed' | 'cancelled'
+    readonly restartReason?: unknown
+    readonly error?: { readonly message?: string | undefined } | undefined
+  }
+  readonly restore?: {
+    readonly changed: boolean
+    readonly application: string
+    readonly error?: { readonly message?: string | undefined } | undefined
+  } | undefined
+}
+
+/** Optional Host plugin manager remote seam (`@deepseek-ai/dsh-plugin-manager`). */
+export interface PluginManagerRemote {
+  listVersions?: ((name: string, options?: { registry?: unknown }) => Promise<RemoteResult<PluginManagerVersionList>>) | undefined
+  updateBundle?: ((name: string, version: string, options?: { registry?: unknown }) => Promise<RemoteResult<PluginManagerUpdateResult>>) | undefined
+}
+
+/** Normalized client-side plugin update check state. */
+export type PluginUpdateInfo =
+  | {
+      readonly status: 'available'
+      readonly currentVersion: string
+      readonly latestVersion: string
+      readonly canAutoUpdate: boolean
+      readonly registry?: unknown
+      readonly source: 'plugin-manager' | 'npm-registry'
+    }
+  | {
+      readonly status: 'up-to-date' | 'unavailable'
+      readonly currentVersion: string
+    }
+
+/** Outcome of one user-confirmed `applyPluginUpdate` invocation. */
+export interface PluginUpdateApplyResult {
+  readonly ok: boolean
+  readonly restartRequired: boolean
+  readonly cancelled: boolean
+  readonly version: string
+  readonly error?: string | undefined
+}
+
 /** Slice of the Client Cordis context used by this plugin. */
 export interface ClientContext {
   effect(callback: (() => void) | void, label?: string): void
@@ -175,6 +248,7 @@ export interface ClientContext {
     $mount?: (contribution: StatusContribution) => Promise<() => void>
     $on?: (event: string, listener: (...args: unknown[]) => void) => () => void
     anysearchStatus?: StatusRemote
+    pluginManager?: PluginManagerRemote | undefined
   }
   configForms?: ConfigFormsService | undefined
 }
@@ -207,6 +281,9 @@ export interface ClientActions {
   subscribeStatusRemote?: ((listener: () => void) => () => void) | undefined
   getConfigForms?: (() => ConfigFormsService | undefined) | undefined
   subscribeConfigForms?: ((listener: () => void) => () => void) | undefined
+  checkPluginUpdate?: ((force?: boolean) => Promise<PluginUpdateInfo>) | undefined
+  applyPluginUpdate?: ((targetVersion: string, registry?: unknown) => Promise<PluginUpdateApplyResult>) | undefined
+  subscribePluginManager?: ((listener: () => void) => () => void) | undefined
 }
 
 /** Props passed to `ApiKeyCard` / settings surfaces. */
@@ -216,6 +293,8 @@ export interface CardProps extends ClientActions {
   fixedRef?: string | undefined
   /** Hide the runtime status card when rendered inside a composite container that mounts it separately. */
   hideRuntimeCard?: boolean | undefined
+  /** Hide the plugin update banner when rendered inside a composite container that mounts it separately. */
+  hideUpdateBanner?: boolean | undefined
   /** Callback fired after a credential save or clear succeeds. */
   onCredentialMutated?: (() => void) | undefined
 }

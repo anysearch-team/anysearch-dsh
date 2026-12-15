@@ -16,6 +16,7 @@ import type {
   CredentialsSeam,
   CredentialState,
   LiveField,
+  PluginManagerVersionEntry,
   Primitives,
   ProviderPresetId,
   RemoteResult,
@@ -494,6 +495,57 @@ export function formatCheckedAt(
     default: relative = t('timeNow'); break
   }
   return t('statusCheckedAt', { time: relative })
+}
+
+/**
+ * Parse and compare two stable `major.minor.patch` version strings (optional leading `v`).
+ * Prerelease or malformed versions return `undefined` so unstable releases are skipped.
+ */
+export function compareStableSemver(a: string, b: string): number | undefined {
+  const parse = (raw: string): [number, number, number] | undefined => {
+    const match = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(raw.trim())
+    if (match === null) return undefined
+    const major = Number(match[1])
+    const minor = Number(match[2])
+    const patch = Number(match[3])
+    if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) {
+      return undefined
+    }
+    return [major, minor, patch]
+  }
+  const pa = parse(a)
+  const pb = parse(b)
+  if (pa === undefined || pb === undefined) return undefined
+  for (let i = 0; i < 3; i += 1) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0)
+    if (diff !== 0) return diff > 0 ? 1 : -1
+  }
+  return 0
+}
+
+/**
+ * Select the best upgradable stable bundle release strictly newer than `installed`.
+ * Prefers the entry tagged `latest`, otherwise picks the highest eligible version.
+ */
+export function pickUpgradableVersion(
+  versions: readonly PluginManagerVersionEntry[],
+  installed: string,
+): PluginManagerVersionEntry | undefined {
+  const eligible = versions.filter((entry) => {
+    if (entry.bundle === false) return false
+    if (entry.incompatible !== undefined) return false
+    if (entry.deprecated !== undefined && entry.deprecated !== '') return false
+    if (entry.prerelease === true) return false
+    const cmp = compareStableSemver(entry.version, installed)
+    return cmp !== undefined && cmp > 0
+  })
+  if (eligible.length === 0) return undefined
+  const latestTagged = eligible.find(entry => Array.isArray(entry.tags) && entry.tags.includes('latest'))
+  if (latestTagged !== undefined) return latestTagged
+  return eligible.reduce((best, candidate) => {
+    const cmp = compareStableSemver(candidate.version, best.version)
+    return cmp !== undefined && cmp > 0 ? candidate : best
+  })
 }
 
 /** Stable fallback snapshots for `useSyncExternalStore`. */

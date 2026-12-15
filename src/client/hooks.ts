@@ -13,6 +13,8 @@ import type {
   ConfigFormSnapshot,
   ConfigFormsService,
   ConfigPageForm,
+  PluginUpdateApplyResult,
+  PluginUpdateInfo,
   StatusSnapshot,
   StatusView,
   VerifyResult,
@@ -266,5 +268,118 @@ export function useRuntimeStatus(options: {
     refresh,
     runVerify,
     available: statusReady,
+  }
+}
+
+export type PluginUpdatePhase = 'idle' | 'confirming' | 'updating' | 'updated' | 'failed'
+
+export interface PluginUpdateController {
+  info: PluginUpdateInfo | undefined
+  phase: PluginUpdatePhase
+  updatedVersion: string
+  error: string
+  requestConfirm: () => void
+  cancelConfirm: () => void
+  confirmUpdate: () => Promise<void>
+}
+
+/**
+ * Check for newer `@anysearch/anysearch-dsh` releases once on mount (and when
+ * `remote.pluginManager` finishes attaching) and coordinate user-confirmed updates.
+ */
+export function usePluginUpdate(options: {
+  checkPluginUpdate?: ((force?: boolean) => Promise<PluginUpdateInfo>) | undefined
+  applyPluginUpdate?: ((targetVersion: string, registry?: unknown) => Promise<PluginUpdateApplyResult>) | undefined
+  subscribePluginManager?: ((listener: () => void) => () => void) | undefined
+  enabled: boolean
+}): PluginUpdateController {
+  const { checkPluginUpdate, applyPluginUpdate, subscribePluginManager, enabled } = options
+  const [pmRevision, setPmRevision] = React.useState(0)
+  const [info, setInfo] = React.useState<PluginUpdateInfo | undefined>(undefined)
+  const [phase, setPhase] = React.useState<PluginUpdatePhase>('idle')
+  const [updatedVersion, setUpdatedVersion] = React.useState('')
+  const [error, setError] = React.useState('')
+
+  const alive = React.useRef(true)
+  const updatedRef = React.useRef(false)
+  const infoRef = React.useRef<PluginUpdateInfo | undefined>(undefined)
+  infoRef.current = info
+
+  React.useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
+
+  React.useEffect(() => {
+    if (subscribePluginManager === undefined) return
+    return subscribePluginManager(() => {
+      setPmRevision(prev => prev + 1)
+    })
+  }, [subscribePluginManager])
+
+  React.useEffect(() => {
+    if (!enabled || checkPluginUpdate === undefined || updatedRef.current) return
+    let cancelled = false
+    void checkPluginUpdate().then(
+      (next) => {
+        if (cancelled || !alive.current || updatedRef.current) return
+        setInfo(next)
+      },
+      () => {
+        // Keep update checks silent on transient errors.
+      },
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [checkPluginUpdate, enabled, pmRevision])
+
+  const requestConfirm = React.useCallback(() => {
+    setError('')
+    setPhase('confirming')
+  }, [])
+
+  const cancelConfirm = React.useCallback(() => {
+    setError('')
+    setPhase('idle')
+  }, [])
+
+  const confirmUpdate = React.useCallback(async () => {
+    const current = infoRef.current
+    if (applyPluginUpdate === undefined || current?.status !== 'available') return
+    setPhase('updating')
+    setError('')
+    try {
+      const result = await applyPluginUpdate(current.latestVersion, current.registry)
+      if (!alive.current) return
+      if (result.ok) {
+        updatedRef.current = true
+        setUpdatedVersion(result.version)
+        setPhase('updated')
+        return
+      }
+      if (result.cancelled) {
+        setPhase('idle')
+        return
+      }
+      setPhase('failed')
+      setError(result.error ?? 'Unknown error')
+    } catch (err: unknown) {
+      if (!alive.current) return
+      setPhase('failed')
+      setError(messageOf(err) || 'Unknown error')
+    }
+  }, [applyPluginUpdate])
+
+  return {
+    info,
+    phase,
+    updatedVersion,
+    error,
+    requestConfirm,
+    cancelConfirm,
+    confirmUpdate,
   }
 }

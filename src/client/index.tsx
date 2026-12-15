@@ -22,10 +22,22 @@ import { ApiKeyCard } from './components/ApiKeyCard'
 import { PluginDetailBadge } from './components/PluginDetailBadge'
 import { AnySearchSettingsSection } from './components/SettingsSection'
 import { WebSourceCard } from './components/WebSourceCard'
-import { NS, PACKAGE, ROW_KEY, STATUS_CONTRIBUTION } from './constants'
 import {
+  CURRENT_PLUGIN_VERSION,
+  NPM_LATEST_URL,
+  NS,
+  PACKAGE,
+  ROW_KEY,
+  STATUS_CONTRIBUTION,
+  UPDATE_CHECK_TTL_MS,
+  UPDATE_FETCH_TIMEOUT_MS,
+} from './constants'
+import {
+  compareStableSemver,
   credentialsSeam,
   injectStyles,
+  messageOf,
+  pickUpgradableVersion,
   readCredential,
   tryRequirePrimitives,
   unwrap,
@@ -37,6 +49,9 @@ import type {
   ClientContext,
   ConfigFormsService,
   DetailSubjectProps,
+  PluginManagerRemote,
+  PluginUpdateApplyResult,
+  PluginUpdateInfo,
   StatusRemote,
   StatusSnapshot,
   VerifyResult,
@@ -64,6 +79,71 @@ function resolveStatusRemote(ctx: ClientContext): StatusRemote | undefined {
   }
   const direct = ctx.remote?.anysearchStatus
   return direct !== undefined && typeof direct.status === 'function' ? direct : undefined
+}
+
+function resolvePluginManager(ctx: ClientContext): PluginManagerRemote | undefined {
+  const candidate = typeof ctx.get === 'function'
+    ? (ctx.get('remote.pluginManager') as PluginManagerRemote | undefined)
+    : ctx.remote?.pluginManager
+  if (candidate === null || typeof candidate !== 'object') return undefined
+  return typeof candidate.listVersions === 'function' || typeof candidate.updateBundle === 'function'
+    ? candidate
+    : undefined
+}
+
+async function fetchNpmLatestVersion(): Promise<PluginUpdateInfo> {
+  const fetchFn = (globalThis as {
+    fetch?: (
+      input: string,
+      init?: { signal?: unknown; headers?: Record<string, string> },
+    ) => Promise<{ ok: boolean; json(): Promise<unknown> }>
+  }).fetch
+  if (typeof fetchFn !== 'function') {
+    return { status: 'unavailable', currentVersion: CURRENT_PLUGIN_VERSION }
+  }
+  const AbortCtrl = (globalThis as { AbortController?: new () => { signal: unknown; abort(): void } }).AbortController
+  const controller = typeof AbortCtrl === 'function' ? new AbortCtrl() : undefined
+  const timer = controller !== undefined && typeof setTimeout === 'function'
+    ? setTimeout(() => {
+        controller.abort()
+      }, UPDATE_FETCH_TIMEOUT_MS)
+    : undefined
+  try {
+    const response = await fetchFn(NPM_LATEST_URL, {
+      ...(controller !== undefined ? { signal: controller.signal } : {}),
+      headers: { accept: 'application/json' },
+    })
+    if (!response.ok) {
+      return { status: 'unavailable', currentVersion: CURRENT_PLUGIN_VERSION }
+    }
+    const body = (await response.json()) as { version?: unknown; deprecated?: unknown } | null
+    if (
+      body === null
+      || typeof body !== 'object'
+      || typeof body.version !== 'string'
+      || (typeof body.deprecated === 'string' && body.deprecated !== '')
+    ) {
+      return { status: 'unavailable', currentVersion: CURRENT_PLUGIN_VERSION }
+    }
+    const latest = body.version.trim()
+    const cmp = compareStableSemver(latest, CURRENT_PLUGIN_VERSION)
+    if (cmp !== undefined && cmp > 0) {
+      return {
+        status: 'available',
+        currentVersion: CURRENT_PLUGIN_VERSION,
+        latestVersion: latest,
+        canAutoUpdate: false,
+        source: 'npm-registry',
+      }
+    }
+    return { status: 'up-to-date', currentVersion: CURRENT_PLUGIN_VERSION }
+  } catch {
+    return { status: 'unavailable', currentVersion: CURRENT_PLUGIN_VERSION }
+  } finally {
+    if (timer !== undefined && typeof clearTimeout === 'function') {
+      clearTimeout(timer)
+    }
+  }
 }
 
 /** Register dictionaries, styles, live event relays, optional seams, and UI slots. */
@@ -195,6 +275,156 @@ export function apply(ctx: ClientContext): void {
     })
   }
 
+  // Optional `remote.pluginManager` attachment: enables version checks and
+  // user-confirmed in-app upgrades without requiring DSH 0.3.0+ at startup.
+  const pluginManagerListeners = new Set<() => void>()
+  let activePluginManager: PluginManagerRemote | undefined = resolvePluginManager(ctx)
+  let cachedUpdate: { at: number; info: PluginUpdateInfo } | undefined
+  let inFlightUpdate: Promise<PluginUpdateInfo> | undefined
+
+  if (activePluginManager === undefined && typeof ctx.inject === 'function') {
+    ctx.inject(['remote.pluginManager'], (subCtx) => {
+      const resolved = resolvePluginManager(subCtx)
+      if (resolved === undefined) return
+      activePluginManager = resolved
+      if (
+        cachedUpdate !== undefined
+        && (cachedUpdate.info.status !== 'available' || !cachedUpdate.info.canAutoUpdate)
+      ) {
+        cachedUpdate = undefined
+      }
+      for (const listener of pluginManagerListeners) listener()
+    })
+  }
+
+  const checkPluginUpdate = (force = false): Promise<PluginUpdateInfo> => {
+    if (!force && cachedUpdate !== undefined && Date.now() - cachedUpdate.at < UPDATE_CHECK_TTL_MS) {
+      return Promise.resolve(cachedUpdate.info)
+    }
+    if (!force && inFlightUpdate !== undefined) {
+      return inFlightUpdate
+    }
+
+    const run = (async (): Promise<PluginUpdateInfo> => {
+      const pm = activePluginManager ?? resolvePluginManager(ctx)
+      let info: PluginUpdateInfo
+      if (typeof pm?.listVersions === 'function') {
+        try {
+          const raw = await pm.listVersions(PACKAGE, {})
+          const list = unwrap(raw, 'pluginManager.listVersions')?.value
+          if (list === undefined) {
+            info = { status: 'unavailable', currentVersion: CURRENT_PLUGIN_VERSION }
+          } else if (list.status === 'refused') {
+            info = {
+              status: list.problem === 'not-updatable' ? 'up-to-date' : 'unavailable',
+              currentVersion: CURRENT_PLUGIN_VERSION,
+            }
+          } else {
+            const installed = typeof list.installed === 'string' && list.installed.trim() !== ''
+              ? list.installed.trim()
+              : CURRENT_PLUGIN_VERSION
+            const candidate = pickUpgradableVersion(list.versions, installed)
+            if (candidate === undefined) {
+              info = { status: 'up-to-date', currentVersion: installed }
+            } else {
+              info = {
+                status: 'available',
+                currentVersion: installed,
+                latestVersion: candidate.version,
+                canAutoUpdate: typeof pm.updateBundle === 'function',
+                ...(list.registry !== undefined ? { registry: list.registry } : {}),
+                source: 'plugin-manager',
+              }
+            }
+          }
+        } catch {
+          info = { status: 'unavailable', currentVersion: CURRENT_PLUGIN_VERSION }
+        }
+      } else {
+        info = await fetchNpmLatestVersion()
+      }
+      cachedUpdate = { at: Date.now(), info }
+      return info
+    })().finally(() => {
+      if (inFlightUpdate === run) {
+        inFlightUpdate = undefined
+      }
+    })
+
+    inFlightUpdate = run
+    return run
+  }
+
+  const applyPluginUpdate = async (
+    targetVersion: string,
+    registry?: unknown,
+  ): Promise<PluginUpdateApplyResult> => {
+    const pm = activePluginManager ?? resolvePluginManager(ctx)
+    if (typeof pm?.updateBundle !== 'function') {
+      return {
+        ok: false,
+        restartRequired: false,
+        cancelled: false,
+        version: targetVersion,
+        error: 'Host pluginManager.updateBundle is unavailable',
+      }
+    }
+    try {
+      const raw = await pm.updateBundle(
+        PACKAGE,
+        targetVersion,
+        registry !== undefined ? { registry } : {},
+      )
+      const outcome = unwrap(raw, 'pluginManager.updateBundle')?.value
+      if (outcome === undefined) {
+        return {
+          ok: false,
+          restartRequired: false,
+          cancelled: false,
+          version: targetVersion,
+          error: 'pluginManager.updateBundle returned no result',
+        }
+      }
+      const application = outcome.result?.application
+      if (application === 'cancelled') {
+        return {
+          ok: false,
+          restartRequired: false,
+          cancelled: true,
+          version: targetVersion,
+        }
+      }
+      if (application === 'applied' || application === 'restart-required') {
+        const nextVersion = outcome.to || targetVersion
+        cachedUpdate = {
+          at: Date.now(),
+          info: { status: 'up-to-date', currentVersion: nextVersion },
+        }
+        return {
+          ok: true,
+          restartRequired: true,
+          cancelled: false,
+          version: nextVersion,
+        }
+      }
+      return {
+        ok: false,
+        restartRequired: false,
+        cancelled: false,
+        version: targetVersion,
+        error: messageOf(outcome.result?.error) || `Update ${String(application ?? 'failed')}`,
+      }
+    } catch (error: unknown) {
+      return {
+        ok: false,
+        restartRequired: false,
+        cancelled: false,
+        version: targetVersion,
+        error: messageOf(error) || 'Update failed',
+      }
+    }
+  }
+
   const buildActions = (): ClientActions => ({
     t,
     describe: (ref: string) => readCredential(ctx, ref),
@@ -227,6 +457,14 @@ export function apply(ctx: ClientContext): void {
     verifyConnection,
     isStatusReady: () => (activeStatusRemote ?? resolveStatusRemote(ctx)) !== undefined,
     isVerifyReady: () => typeof (activeStatusRemote ?? resolveStatusRemote(ctx))?.verify === 'function',
+    checkPluginUpdate,
+    applyPluginUpdate,
+    subscribePluginManager: (listener: () => void) => {
+      pluginManagerListeners.add(listener)
+      return () => {
+        pluginManagerListeners.delete(listener)
+      }
+    },
   })
 
   const RowConfigPage = (props: CardProps): React.ReactElement | string | null => (

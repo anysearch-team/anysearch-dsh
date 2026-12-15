@@ -12,6 +12,11 @@
   picker.
 - Extended compatibility and installation verification to DSH `0.3.0-rc.1` and
   `0.3.0-rc.2`.
+- Added an in-card update banner in Settings and Plugin config surfaces that
+  detects newer stable `@anysearch/anysearch-dsh` releases via Host
+  `remote.pluginManager.listVersions` (with npm registry fallback on older
+  hosts), triggers user-confirmed upgrades via `updateBundle`, or copies the
+  CLI upgrade command when manual update is needed.
 
 ### Fixed
 
