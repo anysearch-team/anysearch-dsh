@@ -281,6 +281,7 @@ export function apply(ctx: ClientContext): void {
   let activePluginManager: PluginManagerRemote | undefined = resolvePluginManager(ctx)
   let cachedUpdate: { at: number; info: PluginUpdateInfo } | undefined
   let inFlightUpdate: Promise<PluginUpdateInfo> | undefined
+  let inFlightApply: Promise<PluginUpdateApplyResult> | undefined
 
   if (activePluginManager === undefined && typeof ctx.inject === 'function') {
     ctx.inject(['remote.pluginManager'], (subCtx) => {
@@ -355,74 +356,84 @@ export function apply(ctx: ClientContext): void {
     return run
   }
 
-  const applyPluginUpdate = async (
+  const applyPluginUpdate = (
     targetVersion: string,
     registry?: unknown,
   ): Promise<PluginUpdateApplyResult> => {
-    const pm = activePluginManager ?? resolvePluginManager(ctx)
-    if (typeof pm?.updateBundle !== 'function') {
-      return {
-        ok: false,
-        restartRequired: false,
-        cancelled: false,
-        version: targetVersion,
-        error: 'Host pluginManager.updateBundle is unavailable',
-      }
+    if (inFlightApply !== undefined) {
+      return inFlightApply
     }
-    try {
-      const raw = await pm.updateBundle(
-        PACKAGE,
-        targetVersion,
-        registry !== undefined ? { registry } : {},
-      )
-      const outcome = unwrap(raw, 'pluginManager.updateBundle')?.value
-      if (outcome === undefined) {
+    const run = (async (): Promise<PluginUpdateApplyResult> => {
+      const pm = activePluginManager ?? resolvePluginManager(ctx)
+      if (typeof pm?.updateBundle !== 'function') {
         return {
           ok: false,
           restartRequired: false,
           cancelled: false,
           version: targetVersion,
-          error: 'pluginManager.updateBundle returned no result',
+          error: 'Host pluginManager.updateBundle is unavailable',
         }
       }
-      const application = outcome.result?.application
-      if (application === 'cancelled') {
+      try {
+        const raw = await pm.updateBundle(
+          PACKAGE,
+          targetVersion,
+          registry !== undefined ? { registry } : {},
+        )
+        const outcome = unwrap(raw, 'pluginManager.updateBundle')?.value
+        if (outcome === undefined) {
+          return {
+            ok: false,
+            restartRequired: false,
+            cancelled: false,
+            version: targetVersion,
+            error: 'pluginManager.updateBundle returned no result',
+          }
+        }
+        const application = outcome.result?.application
+        if (application === 'cancelled') {
+          return {
+            ok: false,
+            restartRequired: false,
+            cancelled: true,
+            version: targetVersion,
+          }
+        }
+        if (application === 'applied' || application === 'restart-required') {
+          const nextVersion = outcome.to || targetVersion
+          cachedUpdate = undefined
+          inFlightUpdate = undefined
+          return {
+            ok: true,
+            restartRequired: true,
+            cancelled: false,
+            version: nextVersion,
+          }
+        }
         return {
           ok: false,
           restartRequired: false,
-          cancelled: true,
-          version: targetVersion,
-        }
-      }
-      if (application === 'applied' || application === 'restart-required') {
-        const nextVersion = outcome.to || targetVersion
-        cachedUpdate = {
-          at: Date.now(),
-          info: { status: 'up-to-date', currentVersion: nextVersion },
-        }
-        return {
-          ok: true,
-          restartRequired: true,
           cancelled: false,
-          version: nextVersion,
+          version: targetVersion,
+          error: messageOf(outcome.result?.error) || `Update ${String(application ?? 'failed')}`,
+        }
+      } catch (error: unknown) {
+        return {
+          ok: false,
+          restartRequired: false,
+          cancelled: false,
+          version: targetVersion,
+          error: messageOf(error) || 'Update failed',
         }
       }
-      return {
-        ok: false,
-        restartRequired: false,
-        cancelled: false,
-        version: targetVersion,
-        error: messageOf(outcome.result?.error) || `Update ${String(application ?? 'failed')}`,
+    })().finally(() => {
+      if (inFlightApply === run) {
+        inFlightApply = undefined
       }
-    } catch (error: unknown) {
-      return {
-        ok: false,
-        restartRequired: false,
-        cancelled: false,
-        version: targetVersion,
-        error: messageOf(error) || 'Update failed',
-      }
-    }
+    })
+
+    inFlightApply = run
+    return run
   }
 
   const buildActions = (): ClientActions => ({

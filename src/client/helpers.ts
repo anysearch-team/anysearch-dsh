@@ -87,15 +87,49 @@ export function injectStyles(): () => void {
   }
 }
 
-/** Flatten any thrown error or remote refusal into one readable line. */
-export function messageOf(error: unknown): string {
-  if (error === undefined || error === null) return ''
-  if (typeof error === 'string') return error
-  if (typeof error === 'object') {
-    const message = (error as { message?: unknown }).message
-    if (typeof message === 'string' && message.length > 0) return message
+function extractMessage(value: unknown, seen: Set<object>, depth: number): string {
+  if (value === undefined || value === null) return ''
+  if (typeof value === 'string') return value.trim()
+  if (typeof value !== 'object') return String(value)
+  if (depth > 4 || seen.has(value)) return ''
+  seen.add(value)
+
+  if (Array.isArray(value)) {
+    const parts = value
+      .map(item => extractMessage(item, seen, depth + 1))
+      .filter(part => part.length > 0)
+    return parts.join('; ')
   }
-  return String(error)
+
+  const record = value as Record<string, unknown>
+  const code = typeof record.code === 'string' ? record.code.trim() : ''
+  let body = ''
+  for (const key of ['message', 'diagnostic', 'reason', 'detail', 'details', 'error', 'cause']) {
+    if (!(key in record)) continue
+    const candidate = extractMessage(record[key], seen, depth + 1)
+    if (candidate.length > 0) {
+      body = candidate
+      break
+    }
+  }
+  if (body.length === 0 && Array.isArray(record.platforms)) {
+    const platforms = record.platforms
+      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      .map(item => item.trim())
+    if (platforms.length > 0) {
+      body = platforms.join(', ')
+    }
+  }
+
+  if (body.length > 0) {
+    return code.length > 0 && !body.includes(code) ? `${code}: ${body}` : body
+  }
+  return code
+}
+
+/** Flatten any thrown error or structured host refusal (`ManagementError`) into one readable line. */
+export function messageOf(error: unknown): string {
+  return extractMessage(error, new Set<object>(), 0)
 }
 
 /** Unwrap a Gateway `{ ok, value, error }` envelope or throw its refusal message. */

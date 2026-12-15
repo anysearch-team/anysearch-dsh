@@ -647,6 +647,16 @@
   flex: none;
 }
 
+.anysearch-update-confirm-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
 .anysearch-update-cmd {
   display: block;
   padding: 6px 10px;

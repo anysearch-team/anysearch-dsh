@@ -171,6 +171,20 @@ export type PluginManagerVersionList =
       readonly reason?: string | undefined
     }
 
+/** Structured management error payload returned by DSH `pluginManager` (`ManagementError`). */
+export interface PluginManagerError {
+  readonly code?: string | undefined
+  readonly diagnostic?: string | undefined
+  readonly message?: string | undefined
+  readonly reason?: string | undefined
+  readonly detail?: unknown
+  readonly details?: unknown
+  readonly error?: unknown
+  readonly cause?: unknown
+  readonly incompatible?: readonly unknown[] | undefined
+  readonly platforms?: readonly string[] | undefined
+}
+
 /** Response payload of `remote.pluginManager.updateBundle`. */
 export interface PluginManagerUpdateResult {
   readonly from: string
@@ -180,12 +194,12 @@ export interface PluginManagerUpdateResult {
     readonly changed: boolean
     readonly application: 'applied' | 'restart-required' | 'overridden' | 'failed' | 'cancelled'
     readonly restartReason?: unknown
-    readonly error?: { readonly message?: string | undefined } | undefined
+    readonly error?: PluginManagerError | string | undefined
   }
   readonly restore?: {
     readonly changed: boolean
     readonly application: string
-    readonly error?: { readonly message?: string | undefined } | undefined
+    readonly error?: PluginManagerError | string | undefined
   } | undefined
 }
 

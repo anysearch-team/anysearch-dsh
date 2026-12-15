@@ -76,7 +76,11 @@ export function PluginUpdateBanner(props: PluginUpdateBannerProps): React.ReactE
   const isBusy = ctrl.phase === 'updating'
   const copyLabel = copyState === 'copied' ? t('updateCommandCopied') : t('updateCopyCommand')
 
-  const renderPrimaryButton = (label: string, onClick: () => void, disabled = false): React.ReactElement => (
+  const renderPrimaryButton = (
+    label: string,
+    onClick: (event?: { detail?: number }) => void,
+    disabled = false,
+  ): React.ReactElement => (
     Button !== undefined
       ? React.createElement(
           Button,
@@ -128,6 +132,8 @@ export function PluginUpdateBanner(props: PluginUpdateBannerProps): React.ReactE
       )
   )
 
+  const inConfirmOrUpdating = supportsAutoUpdate && (ctrl.phase === 'confirming' || ctrl.phase === 'updating')
+
   return (
     <div
       className="anysearch-update-banner"
@@ -147,34 +153,24 @@ export function PluginUpdateBanner(props: PluginUpdateBannerProps): React.ReactE
 
         <div className="anysearch-update-actions">
           {supportsAutoUpdate ? (
-            ctrl.phase === 'confirming' || ctrl.phase === 'updating' ? (
+            ctrl.phase === 'failed' ? (
               <React.Fragment>
-                {renderPrimaryButton(
-                  isBusy ? t('updating') : t('updateConfirm', { version: latestVersion }),
-                  () => {
-                    void ctrl.confirmUpdate()
-                  },
-                  isBusy,
-                )}
-                <button
-                  type="button"
-                  className="anysearch-text-button"
-                  disabled={isBusy}
-                  onClick={ctrl.cancelConfirm}
-                >
-                  {t('updateCancel')}
-                </button>
-              </React.Fragment>
-            ) : ctrl.phase === 'failed' ? (
-              <React.Fragment>
-                {renderPrimaryButton(t('updateRetry'), () => {
+                {renderPrimaryButton(t('updateRetry'), (event) => {
+                  if (event?.detail !== undefined && event.detail >= 2) return
                   void ctrl.confirmUpdate()
-                })}
+                }, isBusy)}
                 {renderCopyButton(true)}
               </React.Fragment>
             ) : (
               <React.Fragment>
-                {renderPrimaryButton(t('updateAction'), ctrl.requestConfirm)}
+                {/* Keep the trigger button disabled in place during confirming/updating so a native dblclick never hits the confirm control. */}
+                {renderPrimaryButton(
+                  t('updateAction'),
+                  () => {
+                    ctrl.requestConfirm()
+                  },
+                  inConfirmOrUpdating,
+                )}
                 {renderCopyButton(true)}
               </React.Fragment>
             )
@@ -183,6 +179,27 @@ export function PluginUpdateBanner(props: PluginUpdateBannerProps): React.ReactE
           )}
         </div>
       </div>
+
+      {inConfirmOrUpdating && (
+        <div className="anysearch-update-confirm-row" role="group" aria-label={t('updateBannerLabel')}>
+          {renderPrimaryButton(
+            isBusy ? t('updating') : t('updateConfirm', { version: latestVersion }),
+            (event) => {
+              if (event?.detail !== undefined && event.detail >= 2) return
+              void ctrl.confirmUpdate()
+            },
+            isBusy,
+          )}
+          <button
+            type="button"
+            className="anysearch-text-button"
+            disabled={isBusy}
+            onClick={ctrl.cancelConfirm}
+          >
+            {t('updateCancel')}
+          </button>
+        </div>
+      )}
 
       {(!supportsAutoUpdate || ctrl.phase === 'failed') && (
         <code className="anysearch-update-cmd">{UPDATE_COMMAND}</code>

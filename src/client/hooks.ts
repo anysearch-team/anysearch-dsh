@@ -302,6 +302,7 @@ export function usePluginUpdate(options: {
 
   const alive = React.useRef(true)
   const updatedRef = React.useRef(false)
+  const applyingRef = React.useRef(false)
   const infoRef = React.useRef<PluginUpdateInfo | undefined>(undefined)
   infoRef.current = info
 
@@ -337,18 +338,21 @@ export function usePluginUpdate(options: {
   }, [checkPluginUpdate, enabled, pmRevision])
 
   const requestConfirm = React.useCallback(() => {
+    if (applyingRef.current) return
     setError('')
     setPhase('confirming')
   }, [])
 
   const cancelConfirm = React.useCallback(() => {
+    if (applyingRef.current) return
     setError('')
     setPhase('idle')
   }, [])
 
   const confirmUpdate = React.useCallback(async () => {
     const current = infoRef.current
-    if (applyPluginUpdate === undefined || current?.status !== 'available') return
+    if (applyingRef.current || applyPluginUpdate === undefined || current?.status !== 'available') return
+    applyingRef.current = true
     setPhase('updating')
     setError('')
     try {
@@ -370,6 +374,8 @@ export function usePluginUpdate(options: {
       if (!alive.current) return
       setPhase('failed')
       setError(messageOf(err) || 'Unknown error')
+    } finally {
+      applyingRef.current = false
     }
   }, [applyPluginUpdate])
 
