@@ -277,7 +277,7 @@ export function registerBatchSearchTool(
   const readBudget = typeof maxRenderedContentChars === 'function'
     ? maxRenderedContentChars
     : () => maxRenderedContentChars
-  ctx.tools.register(defineTool({
+  ctx.tools.register(Object.assign(defineTool({
     name: ANYSEARCH_BATCH_SEARCH_TOOL_NAME,
     timeoutMs: ANYSEARCH_TOOL_TIMEOUT_MS,
     description: 'Run one to five independent AnySearch searches concurrently. Results stay in input order and an item failure does not discard other results.',
@@ -307,7 +307,7 @@ export function registerBatchSearchTool(
       kind: 'search',
       rawInput: args.items.map(item => item.query).join('\n'),
     }),
-  }))
+  }), { host: 'independent' as const }))
 }
 
 function batchFailure(index: number, query: string, error: unknown): AnySearchBatchFailure {

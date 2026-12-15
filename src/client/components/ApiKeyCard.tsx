@@ -10,6 +10,7 @@ import {
 import { useDynamicConfigForms, useEffectiveApiKeyRef, useRuntimeStatus } from '../hooks'
 import type { CardProps, Primitives } from '../types'
 import { validateApiKeyDraft } from '../validators'
+import { PluginUpdateBanner } from './PluginUpdateBanner'
 import { RuntimeStatusCard } from './RuntimeStatusCard'
 
 type Phase = 'idle' | 'saving' | 'clearing' | 'saved' | 'cleared' | 'failed'
@@ -244,8 +245,20 @@ export function ApiKeyCard(props: ApiKeyCardComponentProps): React.ReactElement 
 
   const canClear = credential.configured && credential.writable && !ambient
 
+  const showUpdateBanner = props.view === 'page' && props.hideUpdateBanner !== true
+
   return (
     <div className="anysearch-page">
+      {showUpdateBanner && (
+        <PluginUpdateBanner
+          t={t}
+          primitives={primitives}
+          checkPluginUpdate={props.checkPluginUpdate}
+          applyPluginUpdate={props.applyPluginUpdate}
+          subscribePluginManager={props.subscribePluginManager}
+        />
+      )}
+
       <section className="anysearch-card">
         <div className="anysearch-card-head">
           <div className="anysearch-card-text">

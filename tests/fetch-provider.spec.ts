@@ -75,6 +75,9 @@ describe('AnySearchFetchProvider', () => {
     })
 
     expect(provider().id).toBe(ANYSEARCH_FETCH_PROVIDER_ID)
+    expect(provider().title).toBe('AnySearch')
+    expect(provider().description.en.length).toBeGreaterThan(0)
+    expect(provider().description.zh.length).toBeGreaterThan(0)
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
     expect(url).toBe('https://api.anysearch.test/v1/extract')
     expect(JSON.parse(init.body as string)).toEqual({ url: 'https://example.test/article' })

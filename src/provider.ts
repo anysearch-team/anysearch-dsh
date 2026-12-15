@@ -40,6 +40,11 @@ function hasSourceURL(result: AnySearchResult): result is AnySearchResult & { ur
 /** Search provider backed by the shared AnySearch HTTP client. */
 export class AnySearchProvider implements WebSearchProvider {
   readonly id = ANYSEARCH_PROVIDER_ID
+  readonly title = 'AnySearch'
+  readonly description = Object.freeze({
+    en: 'Real-time web and vertical search via AnySearch. Works anonymously with limited free quota or with an AnySearch API key.',
+    zh: '通过 AnySearch 提供实时网页与垂类搜索。支持免 Key 限额试用，配置 AnySearch API Key 可解锁更高配额。',
+  })
 
   constructor(private readonly client: AnySearchClient) {}
 

@@ -236,7 +236,7 @@ async function renderUntilSettled<T>(
   return tree
 }
 
-const buttonSink: { current: Array<{ onClick?: (() => void) | undefined; disabled?: boolean | undefined; children?: unknown }> } = {
+const buttonSink: { current: Array<{ onClick?: ((event?: unknown) => void) | undefined; disabled?: boolean | undefined; children?: unknown }> } = {
   current: [],
 }
 
@@ -248,12 +248,12 @@ function createPrimitives(captured: {
   state?: Record<string, unknown> | undefined
   onEdit?: ((text: string) => void) | undefined
   onSave?: (() => void) | undefined
-  buttonOnClick?: (() => void) | undefined
+  buttonOnClick?: ((event?: unknown) => void) | undefined
   buttonDisabled?: boolean | undefined
   buttonText?: unknown
   copiedText?: string | undefined
   stateDots?: Array<Record<string, unknown>>
-  buttons?: Array<{ onClick?: (() => void) | undefined; disabled?: boolean | undefined; children?: unknown }>
+  buttons?: Array<{ onClick?: ((event?: unknown) => void) | undefined; disabled?: boolean | undefined; children?: unknown }>
 }) {
   const SettingsSecretField = (props: {
     id?: string
@@ -278,7 +278,7 @@ function createPrimitives(captured: {
     captured.onSave = props.onSave
     return props.children ?? null
   }
-  const Button = (props: { onClick?: () => void; disabled?: boolean; children?: unknown }) => {
+  const Button = (props: { onClick?: (event?: unknown) => void; disabled?: boolean; children?: unknown }) => {
     buttonSink.current.push(props)
     captured.buttons = buttonSink.current
     captured.buttonOnClick = props.onClick
@@ -1298,5 +1298,427 @@ describe('the shipped Client artifact', () => {
     ;(activePreset?.props.onClick as (() => void))?.()
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(calls).toHaveLength(0)
+  })
+
+  it('detects newer compatible stable version via pluginManager.listVersions and runs user-confirmed updateBundle', async () => {
+    const { factory } = loadArtifact()
+    const captured: Parameters<typeof createPrimitives>[0] = {}
+    const primitives = createPrimitives(captured)
+    const module = factory((specifier: string) => {
+      if (specifier === 'react') return reactShim
+      if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return primitives
+      throw new Error(`unexpected specifier: ${specifier}`)
+    })
+
+    const updateCalls: Array<{ name: string; version: string; options: unknown }> = []
+    const registry = { url: 'https://registry.npmjs.org/' }
+    const harness = createContext_([], undefined, {
+      remote: {
+        credentials: {
+          describe: async () => ({ ok: true, value: { ANYSEARCH_API_KEY: { configured: false, writable: true } } }),
+          set: async () => ({ ok: true }),
+          unset: async () => ({ ok: true }),
+        },
+        pluginManager: {
+          listVersions: async () => ({
+            ok: true,
+            value: {
+              status: 'listed',
+              installed: '0.2.0',
+              registry,
+              versions: [
+                { version: '0.3.0-rc.1', tags: ['next'], prerelease: true, bundle: true },
+                { version: '0.2.5', tags: [], prerelease: false, deprecated: 'yanked', bundle: true },
+                { version: '0.2.4', tags: [], prerelease: false, bundle: false },
+                { version: '0.2.3', tags: [], prerelease: false, bundle: true, incompatible: { reason: 'peers' } },
+                { version: '0.2.2', tags: [], prerelease: false, bundle: true },
+                { version: '0.2.1', tags: ['latest'], prerelease: false, bundle: true },
+              ],
+            },
+          }),
+          updateBundle: async (name: string, version: string, options: unknown) => {
+            updateCalls.push({ name, version, options })
+            return {
+              ok: true,
+              value: {
+                from: '0.2.0',
+                to: version,
+                step: 'install',
+                result: { changed: true, application: 'restart-required', target: name },
+              },
+            }
+          },
+        },
+      },
+    })
+    module.apply(harness.ctx)
+
+    const bundleEntry = harness.registered.find(r => r.name === 'plugins.bundle.config')!
+    const component = bundleEntry.component as (props: Record<string, unknown>) => unknown
+    const props = { ...(bundleEntry.inject?.() ?? {}) }
+    const hooks = createHookStore()
+
+    const initialTree = await renderUntilSettled(component, props, 10, hooks)
+    const initialText = JSON.stringify(initialTree)
+    expect(initialText).toContain('updateAvailableTitle')
+    expect(initialText).toContain('0.2.1')
+    expect(initialText).not.toContain('0.3.0-rc.1')
+    expect(initialText).not.toContain('0.2.5')
+
+    const updateBtn = captured.buttons?.find(b => String(b.children).includes('updateAction'))
+    expect(updateBtn).toBeDefined()
+    updateBtn?.onClick?.()
+    const confirmTree = await renderUntilSettled(component, props, 8, hooks)
+    expect(JSON.stringify(confirmTree)).toContain('updateCancel')
+    expect(captured.buttons?.some(b => String(b.children).includes('updateConfirm'))).toBe(true)
+    expect(updateCalls).toHaveLength(0)
+
+    const confirmBtn = captured.buttons?.find(b => String(b.children).includes('updateConfirm'))
+    expect(confirmBtn).toBeDefined()
+    confirmBtn?.onClick?.()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const updatedTree = await renderUntilSettled(component, props, 8, hooks)
+
+    expect(updateCalls).toEqual([{ name: '@anysearch/anysearch-dsh', version: '0.2.1', options: { registry } }])
+    expect(JSON.stringify(updatedTree)).toContain('updateSucceededRestart')
+  })
+
+  it('shows error and CLI fallback command when updateBundle fails, and suppresses banner on not-updatable', async () => {
+    const { factory } = loadArtifact()
+    const captured: Parameters<typeof createPrimitives>[0] = {}
+    const primitives = createPrimitives(captured)
+    const module = factory((specifier: string) => {
+      if (specifier === 'react') return reactShim
+      if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return primitives
+      throw new Error(`unexpected specifier: ${specifier}`)
+    })
+
+    const harness = createContext_([], undefined, {
+      remote: {
+        credentials: {
+          describe: async () => ({ ok: true, value: { ANYSEARCH_API_KEY: { configured: false, writable: true } } }),
+          set: async () => ({ ok: true }),
+          unset: async () => ({ ok: true }),
+        },
+        pluginManager: {
+          listVersions: async () => ({
+            ok: true,
+            value: {
+              status: 'listed',
+              installed: '0.2.0',
+              versions: [{ version: '0.2.2', tags: ['latest'], prerelease: false, bundle: true }],
+            },
+          }),
+          updateBundle: async () => ({
+            ok: true,
+            value: {
+              from: '0.2.0',
+              to: '0.2.2',
+              step: 'install',
+              result: {
+              changed: false,
+              application: 'failed',
+              target: '@anysearch/anysearch-dsh',
+              error: { code: 'operation-error', diagnostic: 'registry offline' },
+            },
+            },
+          }),
+        },
+      },
+    })
+    module.apply(harness.ctx)
+
+    const bundleEntry = harness.registered.find(r => r.name === 'plugins.bundle.config')!
+    const component = bundleEntry.component as (props: Record<string, unknown>) => unknown
+    const props = { ...(bundleEntry.inject?.() ?? {}) }
+    const hooks = createHookStore()
+
+    await renderUntilSettled(component, props, 10, hooks)
+    captured.buttons?.find(b => String(b.children).includes('updateAction'))?.onClick?.()
+    await renderUntilSettled(component, props, 8, hooks)
+    captured.buttons?.find(b => String(b.children).includes('updateConfirm'))?.onClick?.()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const failedTree = await renderUntilSettled(component, props, 8, hooks)
+    const failedText = JSON.stringify(failedTree)
+
+    expect(failedText).toContain('updateFailedPrefix')
+    expect(failedText).toContain('operation-error: registry offline')
+    expect(failedText).not.toContain('[object Object]')
+    expect(failedText).toContain('dsh plugin --profile web add @anysearch/anysearch-dsh@latest')
+
+    const copyBtn = findNodes(failedTree, n => n.type === 'button' && JSON.stringify(n.children).includes('updateCopyCommand'))[0]
+    expect(copyBtn).toBeDefined()
+    ;(copyBtn?.props.onClick as (() => void))?.()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(captured.copiedText).toBe('dsh plugin --profile web add @anysearch/anysearch-dsh@latest')
+
+    // When listVersions says not-updatable (e.g. git/local checkout), stay silent and never fall back to fetch.
+    const fetchSpy = vi.fn()
+    const { factory: factory2 } = loadArtifact({ fetch: fetchSpy, setTimeout, clearTimeout })
+    const module2 = factory2((specifier: string) => {
+      if (specifier === 'react') return reactShim
+      if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return createPrimitives({})
+      throw new Error(`unexpected specifier: ${specifier}`)
+    })
+    const harness2 = createContext_([], undefined, {
+      remote: {
+        credentials: {
+          describe: async () => ({ ok: true, value: { ANYSEARCH_API_KEY: { configured: false, writable: true } } }),
+          set: async () => ({ ok: true }),
+          unset: async () => ({ ok: true }),
+        },
+        pluginManager: {
+          listVersions: async () => ({
+            ok: true,
+            value: { status: 'refused', problem: 'not-updatable', reason: 'git checkout' },
+          }),
+        },
+      },
+    })
+    module2.apply(harness2.ctx)
+    const entry2 = harness2.registered.find(r => r.name === 'plugins.bundle.config')!
+    const tree2 = await renderUntilSettled(entry2.component as (p: Record<string, unknown>) => unknown, { ...(entry2.inject?.() ?? {}) }, 10)
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(JSON.stringify(tree2)).not.toContain('updateAvailableTitle')
+  })
+
+  it('falls back to npm registry check on older hosts, deduplicates in Settings, and honors Cordis 4 strict context', async () => {
+    const fetchSpy = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ version: '0.9.0' }),
+    }))
+    const { factory } = loadArtifact({ fetch: fetchSpy, setTimeout, clearTimeout })
+    const captured: Parameters<typeof createPrimitives>[0] = {}
+    const primitives = createPrimitives(captured)
+    const module = factory((specifier: string) => {
+      if (specifier === 'react') return reactShim
+      if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return primitives
+      throw new Error(`unexpected specifier: ${specifier}`)
+    })
+
+    // Simulate a Cordis 4 context proxy that throws on un-injected ctx.remote.pluginManager
+    const strictRemote = new Proxy(
+      {
+        credentials: {
+          describe: async () => ({ ok: true, value: { ANYSEARCH_API_KEY: { configured: false, writable: true } } }),
+          set: async () => ({ ok: true }),
+          unset: async () => ({ ok: true }),
+        },
+      },
+      {
+        get(target, prop) {
+          if (prop === 'pluginManager' || prop === 'anysearchStatus') {
+            throw new Error(`cannot get property "${String(prop)}" without inject`)
+          }
+          return (target as Record<PropertyKey, unknown>)[prop]
+        },
+      },
+    )
+    const harness = createContext_([], undefined, {
+      remote: strictRemote as unknown as Record<string, unknown>,
+    })
+    ;(harness.ctx as Record<string, unknown>).get = (key: string) => {
+      if (key === 'remote.credentials') return (strictRemote as Record<string, unknown>).credentials
+      return undefined
+    }
+
+    expect(() => module.apply(harness.ctx)).not.toThrow()
+
+    const settingsEntry = harness.registered.find(r => r.name === 'settings.section')!
+    const component = settingsEntry.component as (props: Record<string, unknown>) => unknown
+    const tree = await renderUntilSettled(component, { ...(settingsEntry.inject?.() ?? {}) }, 12)
+    const banners = findNodes(tree, n => n.props.className === 'anysearch-update-banner')
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    expect(banners).toHaveLength(1)
+    expect(JSON.stringify(banners[0])).toContain('0.9.0')
+    expect(JSON.stringify(banners[0])).toContain('dsh plugin --profile web add @anysearch/anysearch-dsh@latest')
+
+    const copyBtn = captured.buttons?.find(b => String(b.children).includes('updateCopyCommand'))
+    expect(copyBtn).toBeDefined()
+    copyBtn?.onClick?.()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(captured.copiedText).toBe('dsh plugin --profile web add @anysearch/anysearch-dsh@latest')
+  })
+
+  it('prevents dblclick penetration into confirm, deduplicates concurrent updateBundle, retries after failure, and clears check cache after upgrade', async () => {
+    const { factory } = loadArtifact()
+    const captured: Parameters<typeof createPrimitives>[0] = {}
+    const primitives = createPrimitives(captured)
+    const module = factory((specifier: string) => {
+      if (specifier === 'react') return reactShim
+      if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return primitives
+      throw new Error(`unexpected specifier: ${specifier}`)
+    })
+
+    let listVersionsCalls = 0
+    let updateAttempts = 0
+    let resolveSecondAttempt!: (value: unknown) => void
+    const harness = createContext_([], undefined, {
+      remote: {
+        credentials: {
+          describe: async () => ({ ok: true, value: { ANYSEARCH_API_KEY: { configured: false, writable: true } } }),
+          set: async () => ({ ok: true }),
+          unset: async () => ({ ok: true }),
+        },
+        pluginManager: {
+          listVersions: async () => {
+            listVersionsCalls += 1
+            return {
+              ok: true,
+              value: {
+                status: 'listed',
+                installed: listVersionsCalls >= 2 && updateAttempts >= 2 ? '0.2.3' : '0.2.0',
+                versions: [{ version: '0.2.3', tags: ['latest'], prerelease: false, bundle: true }],
+              },
+            }
+          },
+          updateBundle: async (name: string, version: string) => {
+            updateAttempts += 1
+            if (updateAttempts === 1) {
+              // Real DSH ManagementError shape: { code, diagnostic } without `message`.
+              return {
+                ok: true,
+                value: {
+                  from: '0.2.0',
+                  to: version,
+                  step: 'install',
+                  result: {
+                    changed: false,
+                    application: 'failed',
+                    target: name,
+                    error: { code: 'operation-error', diagnostic: 'pnpm install timed out' },
+                  },
+                },
+              }
+            }
+            return new Promise((resolve) => {
+              resolveSecondAttempt = resolve
+            })
+          },
+        },
+      },
+    })
+    module.apply(harness.ctx)
+
+    const bundleEntry = harness.registered.find(r => r.name === 'plugins.bundle.config')!
+    const actions = (bundleEntry.inject?.() ?? {}) as {
+      checkPluginUpdate: (force?: boolean) => Promise<{ status: string }>
+      applyPluginUpdate: (targetVersion: string, registry?: unknown) => Promise<{ ok: boolean; version: string }>
+    }
+    const component = bundleEntry.component as (props: Record<string, unknown>) => unknown
+    const props = { ...actions }
+    const hooks = createHookStore()
+
+    // Initial render triggers listVersions once; a second check hits the TTL cache.
+    await renderUntilSettled(component, props, 10, hooks)
+    await actions.checkPluginUpdate()
+    expect(listVersionsCalls).toBe(1)
+
+    // 1. Click "立即更新" once -> enters confirming; top trigger stays disabled in place,
+    //    confirmation controls live in a separate `.anysearch-update-confirm-row` below.
+    const triggerBtn = captured.buttons?.find(b => String(b.children).includes('updateAction'))
+    expect(triggerBtn?.disabled).toBe(false)
+    triggerBtn?.onClick?.({ detail: 1 })
+    const confirmTree = await renderUntilSettled(component, props, 8, hooks)
+
+    const confirmRows = findNodes(confirmTree, n => n.props.className === 'anysearch-update-confirm-row')
+    expect(confirmRows).toHaveLength(1)
+    const disabledTopTrigger = captured.buttons?.find(b => String(b.children).includes('updateAction'))
+    expect(disabledTopTrigger?.disabled).toBe(true)
+
+    // Native dblclick's second click (detail: 2) must not trigger updateBundle even if dispatched to confirmBtn.
+    const confirmBtn = captured.buttons?.find(b => String(b.children).includes('updateConfirm'))
+    expect(confirmBtn?.disabled).toBe(false)
+    confirmBtn?.onClick?.({ detail: 2 })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(updateAttempts).toBe(0)
+
+    // 2. Real single click on confirmBtn triggers attempt #1 which fails with ManagementError `{ code, diagnostic }`.
+    confirmBtn?.onClick?.({ detail: 1 })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const failedTree = await renderUntilSettled(component, props, 8, hooks)
+    const failedText = JSON.stringify(failedTree)
+    expect(updateAttempts).toBe(1)
+    expect(failedText).toContain('operation-error: pnpm install timed out')
+    expect(failedText).not.toContain('[object Object]')
+
+    // 3. Retry after failure: two concurrent calls (UI retry + direct action call) dedupe to a single updateBundle call.
+    const retryBtn = captured.buttons?.find(b => String(b.children).includes('updateRetry'))
+    expect(retryBtn).toBeDefined()
+    retryBtn?.onClick?.({ detail: 1 })
+    const concurrentPromise = actions.applyPluginUpdate('0.2.3')
+    await renderUntilSettled(component, props, 4, hooks)
+    expect(updateAttempts).toBe(2)
+
+    resolveSecondAttempt({
+      ok: true,
+      value: {
+        from: '0.2.0',
+        to: '0.2.3',
+        step: 'install',
+        result: { changed: true, application: 'restart-required', target: '@anysearch/anysearch-dsh' },
+      },
+    })
+    const concurrentResult = await concurrentPromise
+    expect(concurrentResult).toMatchObject({ ok: true, version: '0.2.3' })
+    const updatedTree = await renderUntilSettled(component, props, 8, hooks)
+    expect(JSON.stringify(updatedTree)).toContain('updateSucceededRestart')
+
+    // 4. Successful upgrade cleared cachedUpdate, so checkPluginUpdate queries listVersions afresh -> up-to-date.
+    const afterUpgradeCheck = await actions.checkPluginUpdate()
+    expect(listVersionsCalls).toBe(2)
+    expect(afterUpgradeCheck.status).toBe('up-to-date')
+  })
+
+  it('formats structured host error payloads (code, diagnostic, reason, details, nested error, empty object) without [object Object]', async () => {
+    const { factory } = loadArtifact()
+    const primitives = createPrimitives({})
+    const module = factory((specifier: string) => {
+      if (specifier === 'react') return reactShim
+      if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return primitives
+      throw new Error(`unexpected specifier: ${specifier}`)
+    })
+
+    const payloads: unknown[] = [
+      { code: 'bundle-in-use' },
+      { code: 'unsupported-platform', platforms: ['linux', 'darwin'] },
+      { reason: 'network timeout' },
+      { details: ['first line', { diagnostic: 'second line' }] },
+      { error: { code: 'ECONNRESET', diagnostic: 'socket hang up' } },
+      {},
+    ]
+
+    for (const payload of payloads) {
+      const harness = createContext_([], undefined, {
+        remote: {
+          credentials: {
+            describe: async () => ({ ok: true, value: {} }),
+            set: async () => ({ ok: true }),
+            unset: async () => ({ ok: true }),
+          },
+          pluginManager: {
+            updateBundle: async () => ({
+              ok: true,
+              value: {
+                from: '0.2.0',
+                to: '0.2.1',
+                step: 'install',
+                result: { changed: false, application: 'failed', error: payload },
+              },
+            }),
+          },
+        },
+      })
+      module.apply(harness.ctx)
+      const entry = harness.registered.find(r => r.name === 'plugins.bundle.config')!
+      const actions = (entry.inject?.() ?? {}) as {
+        applyPluginUpdate: (version: string) => Promise<{ ok: boolean; error?: string }>
+      }
+      const res = await actions.applyPluginUpdate('0.2.1')
+      expect(res.ok).toBe(false)
+      expect(res.error).toBeTruthy()
+      expect(res.error).not.toContain('[object Object]')
+    }
   })
 })

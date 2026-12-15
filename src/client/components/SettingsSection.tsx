@@ -16,6 +16,7 @@ import {
 import type { CardProps, CredentialState, Primitives } from '../types'
 import { AdvancedDiagnosticsCard } from './AdvancedDiagnosticsCard'
 import { ApiKeyCard } from './ApiKeyCard'
+import { PluginUpdateBanner } from './PluginUpdateBanner'
 import { RuntimeStatusCard } from './RuntimeStatusCard'
 import { WebSourceCard } from './WebSourceCard'
 
@@ -154,10 +155,19 @@ export function AnySearchSettingsSection(props: SettingsSectionProps): React.Rea
         </div>
       </header>
 
+      <PluginUpdateBanner
+        t={t}
+        primitives={primitives}
+        checkPluginUpdate={props.checkPluginUpdate}
+        applyPluginUpdate={props.applyPluginUpdate}
+        subscribePluginManager={props.subscribePluginManager}
+      />
+
       <ApiKeyCard
         {...props}
         view="page"
         hideRuntimeCard={true}
+        hideUpdateBanner={true}
         onCredentialMutated={handleCredentialMutated}
       />
 

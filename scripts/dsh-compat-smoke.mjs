@@ -42,7 +42,10 @@ globalThis.fetch = async (url, init) => {
 const ctx = new Context()
 try {
   // Newer releases register system-prompt admissions through the session
-  // projection registry; older previews have no such dependency.
+  // projection registry; DSH 0.3+ requires sessionData to be registered first.
+  let SessionDataService
+  try { SessionDataService = (await import('@deepseek-ai/dsh-session-data')).SessionDataService } catch {}
+  if (SessionDataService !== undefined) await ctx.plugin(SessionDataService)
   let SessionProjectionRegistry
   try { SessionProjectionRegistry = (await import('@deepseek-ai/dsh-session-projection')).default } catch {}
   if (SessionProjectionRegistry !== undefined) await ctx.plugin(SessionProjectionRegistry)
@@ -65,7 +68,7 @@ try {
   const maxQueries = webTools.WEB_SEARCH_MAX_QUERIES ?? 4
   if (webTools.applyWebSearchTool.length >= 6) {
     webTools.applyWebSearchTool(ctx, webTools.WEB_SEARCH_MAX_RESULTS, maxQueries,
-      webTools.WEB_SEARCH_SUMMARY_MAX_CHARS, webTools.DEFAULT_WEB_TOOL_TIMEOUT_MS, () => false)
+      webTools.WEB_SEARCH_SUMMARY_MAX_CHARS ?? 800, webTools.DEFAULT_WEB_TOOL_TIMEOUT_MS, () => false)
   } else if (webTools.applyWebSearchTool.length >= 5) {
     webTools.applyWebSearchTool(ctx, webTools.WEB_SEARCH_MAX_RESULTS, maxQueries, webTools.DEFAULT_WEB_TOOL_TIMEOUT_MS, false)
   } else {
@@ -120,6 +123,19 @@ try {
   assert.equal(domains.domains[0].domain, 'web')
   await call('anysearch_search', { query: 'fixture', includeContent: true })
   await call('anysearch_batch_search', { items: [{ query: 'one' }, { query: 'two' }] })
+  for (const name of ['anysearch_search', 'anysearch_capabilities', 'anysearch_batch_search']) {
+    assert.equal(ctx.tools.get(name)?.host, 'independent', `${name}: missing host='independent'`)
+  }
+  if (typeof ctx.web.listProviders === 'function') {
+    const listed = ctx.web.listProviders()
+    for (const kind of ['search', 'fetch']) {
+      const entry = listed[kind].find(item => item.id === 'anysearch')
+      assert.ok(entry, `anysearch missing from web.listProviders().${kind}`)
+      assert.equal(entry.title, 'AnySearch')
+      assert.equal(typeof entry.description?.en, 'string')
+      assert.equal(typeof entry.description?.zh, 'string')
+    }
+  }
   await fiber.dispose()
   for (const name of ['web_fetch', 'anysearch_search', 'anysearch_capabilities', 'anysearch_batch_search']) assert.equal(ctx.tools.get(name), undefined)
   await assert.rejects(ctx.web.search({ query: 'disposed' }), { code: 'WEB_PROVIDER_CONFIGURED_MISSING' })

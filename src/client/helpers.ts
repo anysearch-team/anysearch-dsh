@@ -16,6 +16,7 @@ import type {
   CredentialsSeam,
   CredentialState,
   LiveField,
+  PluginManagerVersionEntry,
   Primitives,
   ProviderPresetId,
   RemoteResult,
@@ -86,15 +87,49 @@ export function injectStyles(): () => void {
   }
 }
 
-/** Flatten any thrown error or remote refusal into one readable line. */
-export function messageOf(error: unknown): string {
-  if (error === undefined || error === null) return ''
-  if (typeof error === 'string') return error
-  if (typeof error === 'object') {
-    const message = (error as { message?: unknown }).message
-    if (typeof message === 'string' && message.length > 0) return message
+function extractMessage(value: unknown, seen: Set<object>, depth: number): string {
+  if (value === undefined || value === null) return ''
+  if (typeof value === 'string') return value.trim()
+  if (typeof value !== 'object') return String(value)
+  if (depth > 4 || seen.has(value)) return ''
+  seen.add(value)
+
+  if (Array.isArray(value)) {
+    const parts = value
+      .map(item => extractMessage(item, seen, depth + 1))
+      .filter(part => part.length > 0)
+    return parts.join('; ')
   }
-  return String(error)
+
+  const record = value as Record<string, unknown>
+  const code = typeof record.code === 'string' ? record.code.trim() : ''
+  let body = ''
+  for (const key of ['message', 'diagnostic', 'reason', 'detail', 'details', 'error', 'cause']) {
+    if (!(key in record)) continue
+    const candidate = extractMessage(record[key], seen, depth + 1)
+    if (candidate.length > 0) {
+      body = candidate
+      break
+    }
+  }
+  if (body.length === 0 && Array.isArray(record.platforms)) {
+    const platforms = record.platforms
+      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      .map(item => item.trim())
+    if (platforms.length > 0) {
+      body = platforms.join(', ')
+    }
+  }
+
+  if (body.length > 0) {
+    return code.length > 0 && !body.includes(code) ? `${code}: ${body}` : body
+  }
+  return code
+}
+
+/** Flatten any thrown error or structured host refusal (`ManagementError`) into one readable line. */
+export function messageOf(error: unknown): string {
+  return extractMessage(error, new Set<object>(), 0)
 }
 
 /** Unwrap a Gateway `{ ok, value, error }` envelope or throw its refusal message. */
@@ -494,6 +529,57 @@ export function formatCheckedAt(
     default: relative = t('timeNow'); break
   }
   return t('statusCheckedAt', { time: relative })
+}
+
+/**
+ * Parse and compare two stable `major.minor.patch` version strings (optional leading `v`).
+ * Prerelease or malformed versions return `undefined` so unstable releases are skipped.
+ */
+export function compareStableSemver(a: string, b: string): number | undefined {
+  const parse = (raw: string): [number, number, number] | undefined => {
+    const match = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(raw.trim())
+    if (match === null) return undefined
+    const major = Number(match[1])
+    const minor = Number(match[2])
+    const patch = Number(match[3])
+    if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) {
+      return undefined
+    }
+    return [major, minor, patch]
+  }
+  const pa = parse(a)
+  const pb = parse(b)
+  if (pa === undefined || pb === undefined) return undefined
+  for (let i = 0; i < 3; i += 1) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0)
+    if (diff !== 0) return diff > 0 ? 1 : -1
+  }
+  return 0
+}
+
+/**
+ * Select the best upgradable stable bundle release strictly newer than `installed`.
+ * Prefers the entry tagged `latest`, otherwise picks the highest eligible version.
+ */
+export function pickUpgradableVersion(
+  versions: readonly PluginManagerVersionEntry[],
+  installed: string,
+): PluginManagerVersionEntry | undefined {
+  const eligible = versions.filter((entry) => {
+    if (entry.bundle === false) return false
+    if (entry.incompatible !== undefined) return false
+    if (entry.deprecated !== undefined && entry.deprecated !== '') return false
+    if (entry.prerelease === true) return false
+    const cmp = compareStableSemver(entry.version, installed)
+    return cmp !== undefined && cmp > 0
+  })
+  if (eligible.length === 0) return undefined
+  const latestTagged = eligible.find(entry => Array.isArray(entry.tags) && entry.tags.includes('latest'))
+  if (latestTagged !== undefined) return latestTagged
+  return eligible.reduce((best, candidate) => {
+    const cmp = compareStableSemver(candidate.version, best.version)
+    return cmp !== undefined && cmp > 0 ? candidate : best
+  })
 }
 
 /** Stable fallback snapshots for `useSyncExternalStore`. */

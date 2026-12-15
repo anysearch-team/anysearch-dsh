@@ -1,5 +1,22 @@
+import { ANYSEARCH_DSH_VERSION } from '../version'
+
 /** Package name; also the id this Client artifact registers its factory under. */
 export const PACKAGE = '@anysearch/anysearch-dsh'
+
+/** Currently loaded plugin version mirrored from `src/version.ts`. */
+export const CURRENT_PLUGIN_VERSION = ANYSEARCH_DSH_VERSION
+
+/** Recommended CLI upgrade command when host auto-update is unavailable or fails. */
+export const UPDATE_COMMAND = 'dsh plugin --profile web add @anysearch/anysearch-dsh@latest'
+
+/** npm registry metadata endpoint used only when host `pluginManager.listVersions` is unavailable. */
+export const NPM_LATEST_URL = 'https://registry.npmjs.org/@anysearch%2Fanysearch-dsh/latest'
+
+/** Cache TTL (ms) for plugin update checks across client surfaces. */
+export const UPDATE_CHECK_TTL_MS = 5 * 60_000
+
+/** Network timeout (ms) for fallback registry metadata check. */
+export const UPDATE_FETCH_TIMEOUT_MS = 5_000
 
 /** Row id declared by `cordis.patch.yml` for the AnySearch plugin entry. */
 export const ROW_ID = 'web-search-anysearch'

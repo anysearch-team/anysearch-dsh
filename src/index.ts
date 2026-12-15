@@ -263,16 +263,36 @@ export function apply(ctx: Context, config: RunningConfig): void {
   }
   // Host Remote for the Settings/Plugins UI: read-only status snapshot + explicit
   // user-triggered connectivity/credential verification.
-  void new AnySearchStatusService(ctx, client)
+  try {
+    void new AnySearchStatusService(ctx, client)
+  } catch (error: unknown) {
+    const logger = (ctx as unknown as { logger?: { warn?: (...args: unknown[]) => void } }).logger
+    logger?.warn?.('anysearch-dsh: optional status remote skipped due to host typert-protocol mismatch:', error)
+  }
   ctx.web.registerSearchProvider(new AnySearchProvider(client))
   ctx.web.registerFetchProvider(new AnySearchFetchProvider(client))
-  if (ctx.tools.get('web_fetch') === undefined) {
+  if (!hasTool(ctx, 'web_fetch')) {
     registerFallbackFetch(ctx)
   }
   registerCapabilitiesTool(ctx, client)
   const readBudget = (): number => maxRenderedContentCharsOf(config)
   registerBatchSearchTool(ctx, client, readBudget)
   registerAdvancedSearchTool(ctx, client, readBudget)
+}
+
+function hasTool(ctx: Context, toolName: string): boolean {
+  try {
+    return ctx.tools.get(toolName) !== undefined
+  } catch (error: unknown) {
+    if (
+      typeof error === 'object'
+      && error !== null
+      && (error as { code?: unknown }).code === 'TOOL_REGISTRY_UNAVAILABLE'
+    ) {
+      return false
+    }
+    throw error
+  }
 }
 
 /**
@@ -289,7 +309,7 @@ function registerFallbackFetch(ctx: Context): void {
     // The injected callback can settle after this composition registered its
     // own web_fetch, and it re-runs when Agents changes; a second registration
     // would be rejected as a conflicting tool, so recheck right before adding.
-    if (context.tools.get('web_fetch') !== undefined) return
+    if (hasTool(context, 'web_fetch')) return
     try {
       applyWebFetchTool(context, DEFAULT_WEB_TOOL_TIMEOUT_MS, DEFAULT_FETCH_MAX_OUTPUT_CHARS)
     } catch (error: unknown) {

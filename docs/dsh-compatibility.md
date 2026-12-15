@@ -3,7 +3,8 @@
 This plugin allows new DSH and Cordis versions by default through wildcard (`*`)
 peer dependencies. The matrix below records tested releases, not an installation
 allowlist. Untested releases are allowed but are not verified compatible.
-This source tree is plugin `0.1.9`, which adds the Client half: the API-key row
+This source tree is plugin `0.2.0`, which adds DSH 0.3.0 compatibility on top
+of the Client half: the API-key row
 page and the native-provider card. The Client half needs the browser-side
 slots/services that arrive through DSH `0.1.7-alpha.1`: `ctx.configForms` and
 `plugins.detail.section` (with `plugins.row.config` from `0.1.6-alpha.2`).
@@ -14,9 +15,12 @@ card is hidden and the credential/provider UI still works.
 
 The tested matrix tracks the DSH tags on
 [GitHub](https://github.com/deepseek-ai/deepseek-harness/tags). As checked on
-2026-12-07, npm's `latest` and `next` tags point to `0.2.2-rc.5`; `alpha` points
-to `0.2.3-alpha.4`. The matrix includes `0.2.1-rc.4`, which passed the Client-half
-gate, and `0.2.3-alpha.3`, which exercises the Agent-scoped `web_fetch` fallback.
+2026-12-15, npm's `latest` and `next` tags point to `0.3.0-rc.2` (`alpha` points
+to `0.3.0-alpha.1`). The matrix includes `0.2.1-rc.4`, which passed the
+Client-half gate, `0.2.3-alpha.3`, which exercises the Agent-scoped `web_fetch`
+fallback, and `0.3.0-rc.1` / `0.3.0-rc.2`, which add `host: 'independent'` tool
+metadata, `listProviders()` titles/descriptions, and session-data projection
+wiring.
 Newer releases are allowed but not verified compatible.
 Sources: [npm metadata](https://registry.npmjs.org/@deepseek-ai/dsh),
 [upstream releases](https://github.com/deepseek-ai/deepseek-harness/releases).
@@ -44,6 +48,7 @@ require a plugin fix; report them in issues.
 | 0.2.0 | rc.1, rc.2 |
 | 0.2.1 | alpha.1, rc.1, rc.2, rc.3, rc.4 |
 | 0.2.3 | alpha.3 |
+| 0.3.0 | rc.1, rc.2 |
 
 The two earliest releases, `0.0.1-rc.1` and `0.0.1-rc.2`, cannot currently be
 installed with their complete published peer dependency graphs. Their
