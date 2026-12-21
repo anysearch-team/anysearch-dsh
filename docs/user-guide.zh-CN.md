@@ -23,7 +23,7 @@
 - 返回标题、URL 和摘要；
 - 使用 Harness 原生 `web_search` 展示和引用搜索来源；
 - 将目标 URL 发送到 `POST /v1/extract`；
-- 使用 Harness 原生 `web_fetch` 返回最终 URL、源站 HTTP 状态和清洗后的正文；
+- 使用 Harness 原生 `web_fetch` 返回 URL 和清洗后的正文（适配层固定归一化为 `statusCode: 200`、`truncated: false`）；
 - 将 AnySearch 已转换的 Markdown/文本作为 `text` 返回，避免 Harness 再次执行 HTML 转换；
 - 通过 `anysearch_capabilities` 获取动态领域、标签和参数定义；
 - 在两级能力目录结果中向模型保留请求 ID；
@@ -222,7 +222,7 @@ AnySearch 搜索响应可能包含标题、URL、摘要和清洗正文。当前 
 
 `anysearch_batch_search` 对每项应用相同的 URL 和正文规则。200,000 字符上限按每个独立搜索请求计算；`maxRenderedContentChars` 展示上限由整批共享，不是每项各有一份。
 
-`web_fetch` 调用 AnySearch `/v1/extract`。AnySearch 返回的 HTML 页面已经转换为可读 Markdown，插件把它作为 DSH `text` 正文返回，并保留最终 URL、源站 2xx 状态和 `truncated`。`web_fetch` 使用 DSH 通用结果，因此不会向模型暴露 AnySearch `request_id`、原始媒体类型或标题。
+`web_fetch` 调用 AnySearch `/v1/extract`。AnySearch 返回的可读正文（HTML 页面已转换为 Markdown）会作为 DSH `text` 正文返回。当前公开 Extract 成功响应只包含 `{ url, title, content }`，不含内部源站 HTTP 状态或截断标记，因此适配层固定映射为 `statusCode: 200`、`truncated: false` 且不再对正文二次截断。`web_fetch` 使用 DSH 通用结果，因此不会向模型暴露 AnySearch `request_id` 或标题。
 
 上游业务错误文本会保留至多 2,000 字符，并以 JSON 字符串形式转义，前面固定标记为不可信上游数据而非指令。HTTP 状态、请求 ID 和重试等待时间仍作为安全诊断字段保留。
 
