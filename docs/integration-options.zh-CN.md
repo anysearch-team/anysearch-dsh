@@ -60,7 +60,7 @@ POST https://api.anysearch.com/v1/search
 POST https://api.anysearch.com/v1/extract
 ```
 
-AnySearch 返回的清洗正文映射为 Harness 通用 Fetch 文本，同时保留最终 URL、源站 HTTP 状态和截断标记。
+AnySearch 返回的清洗正文映射为 Harness 通用 Fetch 文本，并使用响应中的 `url`；当前公开 Extract 响应不含源站 HTTP 状态或截断标记，因此适配层按 `statusCode: 200` 和 `truncated: false` 归一化返回，不再对正文二次截断。
 
 专业检索先使用 `anysearch_capabilities` 获取实时标签，再使用 `anysearch_search` 发送完整字段。高级工具保留请求 ID、耗时和清洗正文；对于金融等没有网页来源的结构化结果，会保留数据但不生成 citation source。
 
@@ -199,7 +199,7 @@ language
 format
 ```
 
-`POST /v1/extract` 接收 `{ "url": "https://example.com" }`，返回清洗正文、最终 URL、源站状态、截断标记和 `content_trust`。
+`POST /v1/extract` 接收 `{ "url": "https://example.com" }`；当前公开成功响应返回 `{ url, title, content }`（不含源站 HTTP 状态、截断标记或 `content_trust`）。
 
 ### 优点
 
