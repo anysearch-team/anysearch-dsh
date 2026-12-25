@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Extended compatibility and installation verification to DSH `0.4.0-alpha.1`
+  (host smoke + Desktop Client half). DSH 0.4 moved associated Cordis service
+  keys from `.` to `:` and removed `agentCarrier`; this plugin uses neither
+  directly, and the host keeps the `.` compatibility shim for the Client half.
+
 ## 0.2.0 — 2026-12-15
 
 ### Added
