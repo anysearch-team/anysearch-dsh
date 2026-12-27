@@ -15,14 +15,16 @@ card is hidden and the credential/provider UI still works.
 
 The tested matrix tracks the DSH tags on
 [GitHub](https://github.com/deepseek-ai/deepseek-harness/tags). As checked on
-2026-12-25, npm's `alpha` tag points to `0.4.0-alpha.1` (`latest` is
-`0.3.0-rc.4`, `next` is `0.3.0-rc.5`). The matrix includes
+2026-12-27, npm's `alpha` tag points to `0.4.0-alpha.3`, `next` to
+`0.4.0-rc.1`, and `latest` to `0.3.0-rc.5`. The matrix includes
 `0.2.1-rc.4`, which passed the Client-half gate, `0.2.3-alpha.3`, which exercises
 the Agent-scoped `web_fetch` fallback, `0.3.0-rc.1` / `0.3.0-rc.2`, which add
 `host: 'independent'` tool metadata, `listProviders()` titles/descriptions, and
-session-data projection wiring, and `0.4.0-alpha.1`, which moved associated
-Cordis service keys to `:` and removed `agentCarrier` — neither is used by this
-plugin, and the host-side smoke plus the desktop Client half both pass.
+session-data projection wiring, and the 0.4 line (`0.4.0-alpha.1` through
+`0.4.0-rc.1`). DSH 0.4 moved associated Cordis service keys to `:`, removed
+`agentCarrier` and `ctx.agentLoop.create()`, and moved session content search to
+`ctx.sessionSearch` — none of those surfaces are used directly by this plugin,
+and the host-side smoke plus the desktop Client half both pass on `0.4.0-rc.1`.
 Newer releases are allowed but not verified compatible.
 Sources: [npm metadata](https://registry.npmjs.org/@deepseek-ai/dsh),
 [upstream releases](https://github.com/deepseek-ai/deepseek-harness/releases).
@@ -51,7 +53,7 @@ require a plugin fix; report them in issues.
 | 0.2.1 | alpha.1, rc.1, rc.2, rc.3, rc.4 |
 | 0.2.3 | alpha.3 |
 | 0.3.0 | rc.1, rc.2 |
-| 0.4.0 | alpha.1 |
+| 0.4.0 | alpha.1, alpha.2, alpha.3, rc.1 |
 
 The two earliest releases, `0.0.1-rc.1` and `0.0.1-rc.2`, cannot currently be
 installed with their complete published peer dependency graphs. Their
