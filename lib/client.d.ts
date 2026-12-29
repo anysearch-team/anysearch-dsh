@@ -4,7 +4,7 @@ export { ANYSEARCH_DSH_CLIENT_ID } from './version.ts';
 /** Public AnySearch API origin. */
 export declare const ANYSEARCH_DEFAULT_BASE_URL = "https://api.anysearch.com";
 /** Public AnySearch sign-up page linked from anonymous-quota remediation. */
-export declare const ANYSEARCH_SIGNUP_URL = "https://anysearch.com";
+export declare const ANYSEARCH_SIGNUP_URL = "https://www.anysearch.com";
 /** AnySearch operation names retained in safe diagnostics. */
 export type AnySearchOperation = 'search' | 'extract' | 'domains' | 'sub_domains';
 /** One read of the API key together with the reference it was read from. */

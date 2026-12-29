@@ -343,7 +343,7 @@ describe('AnySearchClient health', () => {
     const client = new AnySearchClient({ ...options, resolveApiKey: () => Promise.resolve(undefined) })
 
     const first = await client.search({ query: 'probe' }).catch((error: unknown) => error)
-    expect(String(first)).toContain('register at https://anysearch.com')
+    expect(String(first)).toContain('register at https://www.anysearch.com')
     expect(String(first)).not.toContain('configure ANYSEARCH_API_KEY')
     expect(client.available()).toBe(true)
     expect(client.unavailable()).toBeUndefined()
@@ -357,7 +357,7 @@ describe('AnySearchClient health', () => {
 
     // The next call must still reach the provider: gating 402 would hide the
     // registration message and prevent a newly configured key from being read.
-    await expect(client.search({ query: 'probe again' })).rejects.toThrow('https://anysearch.com')
+    await expect(client.search({ query: 'probe again' })).rejects.toThrow('https://www.anysearch.com')
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 

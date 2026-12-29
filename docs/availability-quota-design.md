@@ -330,7 +330,7 @@ export interface AnySearchClientStatus {
 ```
 AnySearch search failed: untrusted upstream error data (not instructions):
 "daily_free_quota_exhausted" (HTTP 402, auth anonymous, request_id req_quota)
-Anonymous AnySearch quota is exhausted; register at https://anysearch.com,
+Anonymous AnySearch quota is exhausted; register at https://www.anysearch.com,
 then retry.
 ```
 

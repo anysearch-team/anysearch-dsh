@@ -128,7 +128,7 @@ extract
 - 当前就需要 Extract；
 - 可以接受命令行输出和进程调用。
 
-安装入口：<https://anysearch.com/install/skill-install.md>
+安装入口：<https://www.anysearch.com/install/skill-install.md>
 
 ## 三、AnySearch MCP
 
@@ -228,7 +228,7 @@ format
 - 需要结构化数据而不是工具文本；
 - 愿意承担客户端工程和后续 API 适配。
 
-文档入口：<https://anysearch.com/docs>
+文档入口：<https://www.anysearch.com/docs>
 
 ## 五、相同搜索为什么可能表现不同
 

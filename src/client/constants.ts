@@ -37,7 +37,7 @@ export const DEFAULT_MAX_RENDERED_CHARS = 12_000
 export const API_KEYS_URL = 'https://www.anysearch.com/console/api-keys'
 
 /** Public AnySearch sign-up page. */
-export const SIGNUP_URL = 'https://anysearch.com'
+export const SIGNUP_URL = 'https://www.anysearch.com'
 
 /** Dictionary namespace owned by this client bundle. */
 export const NS = 'settings.anysearchApiKey'

@@ -234,7 +234,7 @@ AnySearch 搜索响应可能包含标题、URL、摘要和清洗正文。当前 
 
 ### 不配置 API Key 能用吗？
 
-可以。插件会省略 `Authorization` 请求头并使用匿名额度。匿名额度是试用额度：耗尽后插件会返回注册链接，不会自动创建账号；在 https://anysearch.com 注册并配置 API Key 后可继续使用。触发限流时按响应中的 `retry-after` 稍后重试。
+可以。插件会省略 `Authorization` 请求头并使用匿名额度。匿名额度是试用额度：耗尽后插件会返回注册链接，不会自动创建账号；在 https://www.anysearch.com 注册并配置 API Key 后可继续使用。触发限流时按响应中的 `retry-after` 稍后重试。
 
 ### 修改 Key 后需要重启吗？
 
@@ -282,8 +282,8 @@ AnySearch 搜索响应可能包含标题、URL、摘要和清洗正文。当前 
 
 ## 相关链接
 
-- [AnySearch 官网](https://anysearch.com)
-- [AnySearch 文档](https://anysearch.com/docs)
+- [AnySearch 官网](https://www.anysearch.com)
+- [AnySearch 文档](https://www.anysearch.com/docs)
 - [AnySearch MCP Server](https://github.com/anysearch-ai/anysearch-mcp-server)
-- [AnySearch Skill 安装](https://anysearch.com/install/skill-install.md)
+- [AnySearch Skill 安装](https://www.anysearch.com/install/skill-install.md)
 - [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
