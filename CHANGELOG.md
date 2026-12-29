@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Extended compatibility and installation verification to the DSH 0.4 line:
+  `0.4.0-alpha.1`, `0.4.0-alpha.2`, `0.4.0-alpha.3`, and `0.4.0-rc.1` (host
+  smoke + Desktop Client half). DSH 0.4 moved associated Cordis service keys
+  from `.` to `:`, removed `agentCarrier` and `ctx.agentLoop.create()`, and
+  moved session content search to `ctx.sessionSearch`; this plugin uses none of
+  those surfaces directly, and the host keeps the `.` compatibility shim for the
+  Client half. `0.4.0-rc.1` was verified against the DSH Desktop runtime.
+
 ## 0.2.0 — 2026-12-15
 
 ### Added

@@ -3,9 +3,9 @@
 This plugin allows new DSH and Cordis versions by default through wildcard (`*`)
 peer dependencies. The matrix below records tested releases, not an installation
 allowlist. Untested releases are allowed but are not verified compatible.
-This source tree is plugin `0.2.0`, which adds DSH 0.3.0 compatibility on top
-of the Client half: the API-key row
-page and the native-provider card. The Client half needs the browser-side
+This source tree is plugin `0.2.0`, which adds DSH 0.3.0 and 0.4.0 compatibility
+on top of the Client half: the API-key row page and the native-provider card.
+The Client half needs the browser-side
 slots/services that arrive through DSH `0.1.7-alpha.1`: `ctx.configForms` and
 `plugins.detail.section` (with `plugins.row.config` from `0.1.6-alpha.2`).
 Earlier matrix entries validate Host/tools, not the browser UI; the Client-half
@@ -15,12 +15,16 @@ card is hidden and the credential/provider UI still works.
 
 The tested matrix tracks the DSH tags on
 [GitHub](https://github.com/deepseek-ai/deepseek-harness/tags). As checked on
-2026-12-15, npm's `latest` and `next` tags point to `0.3.0-rc.2` (`alpha` points
-to `0.3.0-alpha.1`). The matrix includes `0.2.1-rc.4`, which passed the
-Client-half gate, `0.2.3-alpha.3`, which exercises the Agent-scoped `web_fetch`
-fallback, and `0.3.0-rc.1` / `0.3.0-rc.2`, which add `host: 'independent'` tool
-metadata, `listProviders()` titles/descriptions, and session-data projection
-wiring.
+2026-12-29, npm's `latest` and `next` tags point to `0.4.0-rc.1` (`alpha`
+points to `0.4.0-alpha.3`). The matrix includes
+`0.2.1-rc.4`, which passed the Client-half gate, `0.2.3-alpha.3`, which exercises
+the Agent-scoped `web_fetch` fallback, `0.3.0-rc.1` / `0.3.0-rc.2`, which add
+`host: 'independent'` tool metadata, `listProviders()` titles/descriptions, and
+session-data projection wiring, and the 0.4 line (`0.4.0-alpha.1` through
+`0.4.0-rc.1`). DSH 0.4 moved associated Cordis service keys to `:`, removed
+`agentCarrier` and `ctx.agentLoop.create()`, and moved session content search to
+`ctx.sessionSearch` — none of those surfaces are used directly by this plugin,
+and the host-side smoke plus the desktop Client half both pass on `0.4.0-rc.1`.
 Newer releases are allowed but not verified compatible.
 Sources: [npm metadata](https://registry.npmjs.org/@deepseek-ai/dsh),
 [upstream releases](https://github.com/deepseek-ai/deepseek-harness/releases).
@@ -49,6 +53,7 @@ require a plugin fix; report them in issues.
 | 0.2.1 | alpha.1, rc.1, rc.2, rc.3, rc.4 |
 | 0.2.3 | alpha.3 |
 | 0.3.0 | rc.1, rc.2 |
+| 0.4.0 | alpha.1, alpha.2, alpha.3, rc.1 |
 
 The two earliest releases, `0.0.1-rc.1` and `0.0.1-rc.2`, cannot currently be
 installed with their complete published peer dependency graphs. Their
@@ -121,7 +126,7 @@ fails on missing, extra, or stale build files; it does not silently repair them.
 `test:compat` and `test:e2e` enforce the same check before running.
 
 CI installs both a packed package and a complete temporary Git snapshot into
-fresh DSH Web profiles on Windows, Linux, and macOS, without compatibility exemptions
+fresh DSH Web profiles on Linux and Windows, without compatibility exemptions
 or build allowlists. It checks package entries and both composed providers.
 To repeat with an installed DSH CLI:
 
