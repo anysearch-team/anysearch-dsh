@@ -50,14 +50,6 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         dsh: ['0.2.0-rc.2', '0.2.1-alpha.1', '0.2.3-alpha.3', '0.3.0-rc.2']
-        # Hosted macOS arm64 runners frequently hit capacity queue timeouts when
-        # many jobs run concurrently; keep macOS pinned to the latest 2 releases
-        # while Ubuntu and Windows cover the full installation matrix.
-        include:
-          - os: macos-latest
-            dsh: '0.2.3-alpha.3'
-          - os: macos-latest
-            dsh: '0.3.0-rc.2'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -78,6 +70,39 @@ jobs:
         if: always()
         with:
           name: dsh-installation-${{ matrix.os }}-${{ matrix.dsh }}
+          path: |
+            ${{ runner.temp }}/anysearch-dsh-install-*/results.json
+            ${{ runner.temp }}/anysearch-dsh-install-*/*/*.log
+
+  installation-macos:
+    # Hosted macOS arm64 runners frequently hit capacity queue timeouts when
+    # multiple macOS jobs run concurrently; request a single macos-15 VM and
+    # check the latest two DSH releases sequentially.
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Install package and Git snapshot without exemptions
+        shell: bash
+        run: |
+          set -euo pipefail
+          for dsh in 0.2.3-alpha.3 0.3.0-rc.2; do
+            echo "::group::DSH ${dsh}"
+            cli_prefix="${RUNNER_TEMP}/dsh-cli-${dsh}"
+            npm install --prefix "${cli_prefix}" --registry=https://registry.npmjs.org "@deepseek-ai/dsh@${dsh}"
+            node scripts/check-dsh-install.mjs "${cli_prefix}/node_modules/@deepseek-ai/dsh/lib/bin.js"
+            echo "::endgroup::"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dsh-installation-macos-15
           path: |
             ${{ runner.temp }}/anysearch-dsh-install-*/results.json
             ${{ runner.temp }}/anysearch-dsh-install-*/*/*.log
