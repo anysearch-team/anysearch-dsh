@@ -126,7 +126,7 @@ fails on missing, extra, or stale build files; it does not silently repair them.
 `test:compat` and `test:e2e` enforce the same check before running.
 
 CI installs both a packed package and a complete temporary Git snapshot into
-fresh DSH Web profiles on Windows, Linux, and macOS, without compatibility exemptions
+fresh DSH Web profiles on Linux and Windows, without compatibility exemptions
 or build allowlists. It checks package entries and both composed providers.
 To repeat with an installed DSH CLI:
 
