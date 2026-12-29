@@ -46,9 +46,18 @@ jobs:
 
   installation:
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
         dsh: ['0.2.0-rc.2', '0.2.1-alpha.1', '0.2.3-alpha.3', '0.3.0-rc.2']
+        # Hosted macOS arm64 runners frequently hit capacity queue timeouts when
+        # many jobs run concurrently; keep macOS pinned to the latest 2 releases
+        # while Ubuntu and Windows cover the full installation matrix.
+        include:
+          - os: macos-latest
+            dsh: '0.2.3-alpha.3'
+          - os: macos-latest
+            dsh: '0.3.0-rc.2'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
