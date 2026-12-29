@@ -15,8 +15,8 @@ card is hidden and the credential/provider UI still works.
 
 The tested matrix tracks the DSH tags on
 [GitHub](https://github.com/deepseek-ai/deepseek-harness/tags). As checked on
-2026-12-27, npm's `alpha` tag points to `0.4.0-alpha.3`, `next` to
-`0.4.0-rc.1`, and `latest` to `0.3.0-rc.5`. The matrix includes
+2026-12-29, npm's `latest` and `next` tags point to `0.4.0-rc.1` (`alpha`
+points to `0.4.0-alpha.3`). The matrix includes
 `0.2.1-rc.4`, which passed the Client-half gate, `0.2.3-alpha.3`, which exercises
 the Agent-scoped `web_fetch` fallback, `0.3.0-rc.1` / `0.3.0-rc.2`, which add
 `host: 'independent'` tool metadata, `listProviders()` titles/descriptions, and
